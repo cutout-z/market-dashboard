@@ -46,7 +46,7 @@ class EconomyHistoricalSource(BaseSource):
                             "api_key": key,
                             "file_type": "json",
                             "sort_order": "asc",
-                            "units": ECONOMY_HISTORICAL_UNITS.get(indicator_name, "lin"),
+                            "units": ECONOMY_HISTORICAL_UNITS.get(series_id) or ECONOMY_HISTORICAL_UNITS.get(indicator_name, "lin"),
                             "observation_start": "2015-01-01",
                         })
                         if resp.status_code != 200:

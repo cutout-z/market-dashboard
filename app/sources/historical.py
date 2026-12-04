@@ -34,10 +34,17 @@ def active_dir() -> Path:
     return HISTORY_DIR
 
 
+def active_stamp() -> tuple[str, int] | None:
+    """Which history file is active and when it was written."""
+    path = active_dir() / PARQUET_PATH.name
+    return (str(path), path.stat().st_mtime_ns) if path.exists() else None
+
+
 class HistoricalData:
     """Singleton that loads the Parquet file once and serves DataFrame queries."""
 
     _df: pd.DataFrame | None = None
+    _stamp: tuple[str, int] | None = None
 
     @classmethod
     def load(cls):
@@ -53,6 +60,11 @@ class HistoricalData:
     @classmethod
     def use(cls, df: pd.DataFrame):
         cls._df = df
+        cls._stamp = active_stamp()
+
+    @classmethod
+    def loaded_stamp(cls) -> tuple[str, int] | None:
+        return cls._stamp
         n_symbols = cls._df["symbol"].nunique()
         logger.info("Loaded historical data: %s rows, %d symbols", f"{len(cls._df):,}", n_symbols)
 

@@ -239,10 +239,10 @@ ECONOMY_HISTORICAL = {
         "Canada":    "NGDPRSAXDCCAQ",
     },
     "Inflation (% YoY)": {
-        "USA":       "CPALTT01USM659N",
+        "USA":       "CPIAUCSL",
         "UK":        "CPALTT01GBM659N",
         "Japan":     "CPALTT01JPM659N",
-        "Eurozone":  "EA19CPALTT01GYM",
+        "Eurozone":  "CP0000EZ19M086NEST",
         "Australia": "CPALTT01AUQ659N",  # quarterly; the monthly series was retired
         "Canada":    "CPALTT01CAM659N",
     },
@@ -263,8 +263,12 @@ ECONOMY_HISTORICAL = {
         "Canada":    "IR3TIB01CAM156N",
     },
 }
-# FRED unit transform per indicator (default: the series as published).
-ECONOMY_HISTORICAL_UNITS = {"GDP Growth (% QoQ)": "pch"}
+# FRED unit transform per indicator or series (default: the series as published).
+ECONOMY_HISTORICAL_UNITS = {
+    "GDP Growth (% QoQ)": "pch",
+    "CPIAUCSL": "pc1",  # price index levels, as change on a year ago
+    "CP0000EZ19M086NEST": "pc1",
+}
 REFRESH_ECONOMY_HISTORICAL = 21600  # 6 hours
 
 # ─── News ───

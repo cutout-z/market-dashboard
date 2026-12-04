@@ -43,19 +43,20 @@ def test_no_retired_fred_series():
     assert config.ECONOMY_HISTORICAL_UNITS["GDP Growth (% QoQ)"] == "pch"
 
 
-def test_earnings_parse():
+def test_earnings_date_is_new_yorks_and_estimates_are_marked():
     today = date(2026, 12, 4)
-    cal = {"Earnings Date": [date(2026, 9, 10), date(2026, 12, 15)], "Earnings Average": 1.894, "Revenue Average": 21325430780}
-    ev = earnings.parse_calendar("ORCL", "Oracle", cal, today)
-    assert (ev["date"], ev["eps_estimate"], ev["revenue_estimate"]) == ("2026-12-15", 1.89, 21325430780)
-    assert earnings.parse_calendar("X", "X", {"Earnings Date": [date(2026, 9, 10)]}, today) is None
-    assert earnings.parse_calendar("X", "X", {}, today) is None
-    nan = earnings.parse_calendar("X", "X", {"Earnings Date": [today], "Earnings Average": float("nan")}, today)
-    assert nan["eps_estimate"] is None
+    close = 1801170000  # 2027-01-28 16:00 in New York, already the 29th in Asia
+    info = {"earningsTimestampStart": close, "isEarningsDateEstimate": False}
+    ev = earnings.parse_info("AAPL", "Apple", info, 2.9106, 1e9, today)
+    assert (ev["date"], ev["timing"], ev["eps_estimate"]) == ("2027-01-28", "AMC", 2.91)
+    guess = earnings.parse_info("AAPL", "Apple", info | {"isEarningsDateEstimate": True}, float("nan"), None, today)
+    assert guess["timing"] == "DATE EST." and guess["eps_estimate"] is None
+    assert earnings.parse_info("X", "X", info, None, None, date(2027, 1, 29)) is None  # past
+    assert earnings.parse_info("X", "X", {}, None, None, today) is None
 
 
 def test_earnings_outage_is_an_error_not_an_empty_calendar(monkeypatch):
-    monkeypatch.setattr(earnings, "_fetch_calendars", lambda: [])
+    monkeypatch.setattr(earnings, "_fetch_infos", lambda: [])
     out = asyncio.run(earnings.EarningsSource().fetch())
     assert out["events"] == [] and "answered" in out["error"]
 
@@ -89,7 +90,7 @@ def test_merge_replaces_whole_symbols_and_keeps_short_ones():
 def _run_source(monkeypatch, n_symbols):
     syms = [f"S{i}" for i in range(10)]
     monkeypatch.setattr(price_history, "all_tracked_symbols", lambda: syms)
-    end = date.today().isoformat()
+    end = price_history.last_weekday_before(price_history.today_us()).isoformat()
     monkeypatch.setattr(price_history, "_download", lambda s: pd.concat([_frame(x, 5, end) for x in s[:n_symbols]]))
     return asyncio.run(price_history.PriceHistorySource().fetch())
 
@@ -98,10 +99,10 @@ def test_stale_history_is_refreshed_and_survives_restart(monkeypatch):
     monkeypatch.delenv("RENDER", raising=False)
     HistoricalData.use(_frame("S0", 5, "2026-05-11"))
     out = _run_source(monkeypatch, 10)
-    assert out["date_range"][1] == date.today().isoformat() and "error" not in out
+    assert out["date_range"][1] == price_history.last_weekday_before(price_history.today_us()).isoformat() and "error" not in out
     HistoricalData._df = None
     HistoricalData.load()
-    assert HistoricalData.date_range()[1] == date.today().isoformat()
+    assert HistoricalData.date_range()[1] == price_history.last_weekday_before(price_history.today_us()).isoformat()
     assert historical.active_dir() == base.CACHE_DIR / "history"
 
 
@@ -113,9 +114,27 @@ def test_thin_download_is_thrown_away(monkeypatch):
 
 
 def test_fresh_history_is_not_downloaded(monkeypatch):
-    HistoricalData.use(_frame("S0", 5, date.today().isoformat()))
+    HistoricalData.use(_frame("S0", 5, price_history.last_weekday_before(price_history.today_us()).isoformat()))
     monkeypatch.setattr(price_history, "_download", lambda s: pytest.fail("downloaded"))
     assert "error" not in asyncio.run(price_history.PriceHistorySource().fetch())
+
+
+def test_unfinished_bars_are_dropped():
+    df = _frame("A", 3, "2026-12-04")
+    assert price_history.closed_bars(df, date(2026, 12, 4))["date"].max() == pd.Timestamp("2026-12-03")
+    assert price_history.last_weekday_before(date(2026, 12, 7)) == date(2026, 12, 4)
+
+
+def test_one_current_symbol_does_not_hide_stale_ones(monkeypatch):
+    df = pd.concat([_frame("A", 5, "2026-12-03"), _frame("B", 5, "2026-05-11"), _frame("C", 5, "2026-05-11")])
+    monkeypatch.setattr(price_history, "all_tracked_symbols", lambda: ["A", "B", "C", "D"])
+    assert price_history.typical_end(df) == date(2026, 5, 11)
+    assert price_history.stale_symbols(df, date(2026, 12, 4)) == ["B", "C", "D"]
+
+
+def test_merge_keeps_old_rows_when_the_download_ends_earlier():
+    old, new = _frame("A", 100, "2026-12-03"), _frame("A", 100, "2026-11-01", 2.0)
+    assert set(price_history.merge_history(old, new)["close"]) == {1.0}
 
 
 def test_analysis_charts_do_not_share_a_layout():

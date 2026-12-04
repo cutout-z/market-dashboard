@@ -59,7 +59,7 @@ EMPTY_STATE = {
     "No news available": None,
     "Loading heatmap data...": None,
     "Loading VIX term structure...": None,
-    "Loading earnings calendar...": None,
+    "No upcoming earnings dates available": None,
     "Loading historical data...": None,
     "No prediction market data": None,
     ">No data<": None,
@@ -104,6 +104,7 @@ PAGE_FLOORS: dict[str, tuple[int, int, int, int]] = {
 }
 # The price history behind /analysis, as the running app has it loaded.
 HISTORY_MAX_AGE_DAYS = 7
+HISTORY_MAX_STALE_SHARE = 0.1  # symbols Yahoo no longer serves; listed as a warning up to this
 # Partials that need a query parameter to run their handler.
 PARTIAL_QUERY = {"/partials/commodity-research": "?symbol=GC=F"}
 
@@ -296,11 +297,15 @@ def step_currency(status: dict) -> None:
         record(age <= max_days, f"{name} newest date",
                f"{newest.date()} ({age:.1f} days old, limit {max_days})")
     try:
-        end = status["price_history"]["date_range"][1]
+        end = status["price_history"]["typical_end"]
         age = (now.date() - datetime.fromisoformat(end).date()).days
         record(age <= HISTORY_MAX_AGE_DAYS, "price history (/analysis) ends",
                f"{end} ({age} days old; limit {HISTORY_MAX_AGE_DAYS}; refreshed by app/sources/price_history.py)")
-    except (KeyError, IndexError, ValueError) as e:
+        stale = status["price_history"]["stale_symbols"]
+        share = len(stale) / status["price_history"]["symbol_count"]
+        record(None if stale and share <= HISTORY_MAX_STALE_SHARE else not stale, "price history, every symbol current",
+               f"{len(stale)} stale or missing: {', '.join(stale)}" if stale else "none stale")
+    except (KeyError, TypeError, ValueError, ZeroDivisionError) as e:
         record(False, "price history metadata readable", str(e))
 
 
