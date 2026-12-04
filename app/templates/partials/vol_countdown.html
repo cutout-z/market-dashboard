@@ -39,6 +39,7 @@
     var el = document.getElementById('vol-countdown-timer');
     if (!el) return;
     var eventTime = new Date(el.dataset.eventStart);
+    if (isNaN(eventTime.getTime())) { el.textContent = '--:--:--'; return; }   // no instant (e.g. an old process after a pull): never show NaN
 
     function tick() {
         var now = new Date();
