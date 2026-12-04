@@ -1,7 +1,7 @@
 """HTMX partial endpoints — one per dashboard panel."""
 
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import re
@@ -20,7 +20,7 @@ from app.sources.economy_live import EconomyLiveSource
 from app.sources.polymarket import PolymarketSource
 from app.sources.news import NewsSource
 from app.sources.pulse import PulseSource
-from app.sources.calendar import CalendarSource
+from app.sources.calendar import CalendarSource, with_time_flags
 from app.sources.movers import MoversSource
 from app.sources.fred import FredYieldSource, FredEconomySource
 from app.sources.options import OptionsSkewSource
@@ -28,7 +28,8 @@ from app.sources.commodities import CommoditiesSource
 from app.config import COMMODITY_LOOKUP, COMMODITY_NOTES_DIR
 from app.sources.intl_bonds import IntlBondsSource
 from app.sources.mag7 import Mag7Source
-from app.sources.earnings import EarningsSource
+from app.sources.price_history import PriceHistorySource
+from app.sources.earnings import EarningsSource, today_us
 from app.sources.fedwatch import FedWatchSource
 from app.sources.cot import COTSource
 from app.sources.economy_historical import EconomyHistoricalSource
@@ -58,13 +59,14 @@ fedwatch_source = FedWatchSource()
 cot_source = COTSource()
 economy_historical_source = EconomyHistoricalSource()
 shocks_source = HistoricalShocksSource()
+price_history_source = PriceHistorySource()
 ALL_SOURCES = [
     indices_source, futures_source, forex_source, bonds_source,
     economy_source, polymarket_source, news_source, pulse_source,
     calendar_source, movers_source, fred_yield_source, fred_economy_source,
     options_skew_source, commodities_source, intl_bonds_source, mag7_source,
     earnings_source, fedwatch_source, cot_source, economy_historical_source,
-    shocks_source,
+    shocks_source, price_history_source,
 ]
 
 
@@ -233,7 +235,7 @@ async def partial_news_feed(request: Request):
 async def partial_calendar(request: Request):
     data = calendar_source.get_cached() or {"events": []}
     return templates.TemplateResponse(request, "partials/calendar.html", {
-        "events": data.get("events", []),
+        "events": with_time_flags(data.get("events", []), datetime.now(timezone.utc)),
         "error": data.get("error"),
     })
 
@@ -300,7 +302,7 @@ async def partial_pulse_vix_term(request: Request):
 @router.get("/vol-countdown", response_class=HTMLResponse)
 async def partial_vol_countdown(request: Request):
     data = calendar_source.get_cached() or {"events": []}
-    events = data.get("events", [])
+    events = with_time_flags(data.get("events", []), datetime.now(timezone.utc))
     # Find next future high-impact event
     next_event = None
     for e in events:
@@ -354,7 +356,8 @@ async def partial_vol_skew(request: Request):
 async def partial_earnings(request: Request):
     data = earnings_source.get_cached() or {"events": []}
     return templates.TemplateResponse(request, "partials/earnings.html", {
-        "events": data.get("events", []),
+        # A kept cache can be old: never show a past date as upcoming.
+        "events": [e for e in data.get("events", []) if e.get("date", "") >= today_us().isoformat()],
     })
 
 

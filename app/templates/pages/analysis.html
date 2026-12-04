@@ -164,7 +164,7 @@
         '1Y': 252, '5Y': 252 * 5, '10Y': 252 * 10, 'MAX': null
     };
 
-    var plotlyLayout = {
+    var baseLayout = {
         paper_bgcolor: 'transparent',
         plot_bgcolor: 'transparent',
         font: { family: 'ui-monospace, monospace', color: '#9ca3af' },
@@ -173,6 +173,25 @@
         yaxis: { gridcolor: 'rgba(55,65,81,0.3)', tickfont: { size: 10 } },
         legend: { font: { size: 10 }, bgcolor: 'transparent', x: 0, y: 1, xanchor: 'left' },
     };
+
+    // A fresh copy per chart: Plotly writes the axis type it detects back into the layout,
+    // so a shared xaxis made the return histogram a date axis (1970).
+    function freshLayout() { return JSON.parse(JSON.stringify(baseLayout)); }
+
+    // Empties the box first, so the "Loading..." text does not stay under the chart.
+    function draw(id, traces, layout) {
+        var el = document.getElementById(id);
+        Plotly.purge(el);
+        el.innerHTML = '';
+        Plotly.newPlot(el, traces, layout, { responsive: true, displayModeBar: false });
+    }
+
+    function showMessage(id, text) {
+        var el = document.getElementById(id);
+        Plotly.purge(el);
+        el.innerHTML = '<div class="flex items-center justify-center h-full text-gray-500 text-sm"></div>';
+        el.firstChild.textContent = text;
+    }
 
     // ─── Price Chart ───
     function loadPriceChart() {
@@ -193,7 +212,7 @@
         fetch(url).then(function(r) { return r.json(); }).then(function(data) {
             document.getElementById('price-chart-loading').textContent = '';
             if (data.error) {
-                document.getElementById('price-chart').innerHTML = '<div class="flex items-center justify-center h-full text-gray-500 text-sm">' + data.error + '</div>';
+                showMessage('price-chart', data.error);
                 return;
             }
 
@@ -219,13 +238,14 @@
                 });
             });
 
+            var plotlyLayout = freshLayout();
             var layout = Object.assign({}, plotlyLayout, {
                 yaxis: Object.assign({}, plotlyLayout.yaxis, {
                     title: { text: 'Price', font: { size: 10, color: '#6b7280' } }
                 }),
             });
 
-            Plotly.newPlot('price-chart', traces, layout, { responsive: true, displayModeBar: false });
+            draw('price-chart', traces, layout);
         });
     }
 
@@ -243,7 +263,7 @@
         if (startDate) url += '?start=' + startDate;
 
         fetch(url).then(function(r) { return r.json(); }).then(function(data) {
-            if (data.error) return;
+            if (data.error) { showMessage('drawdown-chart', data.error); return; }
 
             var badge = document.getElementById('max-dd-badge');
             if (data.max_drawdown !== null) {
@@ -264,6 +284,7 @@
                 hovertemplate: '%{x}<br>%{y:.1f}%<extra>Drawdown</extra>',
             };
 
+            var plotlyLayout = freshLayout();
             var layout = Object.assign({}, plotlyLayout, {
                 margin: { t: 5, r: 20, b: 30, l: 60 },
                 yaxis: Object.assign({}, plotlyLayout.yaxis, {
@@ -273,7 +294,7 @@
                 showlegend: false,
             });
 
-            Plotly.newPlot('drawdown-chart', [trace], layout, { responsive: true, displayModeBar: false });
+            draw('drawdown-chart', [trace], layout);
         });
     }
 
@@ -292,7 +313,7 @@
         if (startDate) url += '&start=' + startDate;
 
         fetch(url).then(function(r) { return r.json(); }).then(function(data) {
-            if (data.error) return;
+            if (data.error) { showMessage('vol-chart', data.error); return; }
 
             var badge = document.getElementById('current-vol-badge');
             if (data.current_vol !== null) {
@@ -309,6 +330,7 @@
                 connectgaps: false,
             };
 
+            var plotlyLayout = freshLayout();
             var layout = Object.assign({}, plotlyLayout, {
                 margin: { t: 5, r: 20, b: 30, l: 50 },
                 yaxis: Object.assign({}, plotlyLayout.yaxis, {
@@ -318,7 +340,7 @@
                 showlegend: false,
             });
 
-            Plotly.newPlot('vol-chart', [trace], layout, { responsive: true, displayModeBar: false });
+            draw('vol-chart', [trace], layout);
         });
     }
 
@@ -336,7 +358,7 @@
         if (startDate) url += '?start=' + startDate;
 
         fetch(url).then(function(r) { return r.json(); }).then(function(data) {
-            if (data.error) return;
+            if (data.error) { showMessage('dist-chart', data.error); return; }
 
             // Stats text
             document.getElementById('dist-stats').textContent =
@@ -359,6 +381,7 @@
                 hovertemplate: '%{x:.2f}%<br>%{y} days<extra></extra>',
             };
 
+            var plotlyLayout = freshLayout();
             var layout = Object.assign({}, plotlyLayout, {
                 margin: { t: 5, r: 20, b: 30, l: 45 },
                 xaxis: Object.assign({}, plotlyLayout.xaxis, {
@@ -371,7 +394,7 @@
                 showlegend: false,
             });
 
-            Plotly.newPlot('dist-chart', [trace], layout, { responsive: true, displayModeBar: false });
+            draw('dist-chart', [trace], layout);
 
             // Percentile bar
             var pctBar = document.getElementById('percentile-bar');
@@ -396,7 +419,7 @@
 
         fetch(url).then(function(r) { return r.json(); }).then(function(data) {
             if (data.error) {
-                document.getElementById('corr-chart').innerHTML = '<div class="flex items-center justify-center h-full text-gray-500 text-sm">' + data.error + '</div>';
+                showMessage('corr-chart', data.error);
                 return;
             }
 
@@ -436,13 +459,14 @@
                 }
             }
 
+            var plotlyLayout = freshLayout();
             var layout = Object.assign({}, plotlyLayout, {
                 margin: { t: 10, r: 80, b: 80, l: 80 },
                 xaxis: Object.assign({}, plotlyLayout.xaxis, { tickangle: -45 }),
                 annotations: annotations,
             });
 
-            Plotly.newPlot('corr-chart', [trace], layout, { responsive: true, displayModeBar: false });
+            draw('corr-chart', [trace], layout);
             document.getElementById('corr-note').textContent = lookback + '-day rolling return correlations. Values near +1 = move together, near -1 = move inversely.';
         });
     }

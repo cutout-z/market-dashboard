@@ -1,5 +1,5 @@
 <div class="panel bg-surface rounded-lg border border-gray-800 p-4">
-    <h3 class="text-sm font-semibold text-gray-300 mb-3">Earnings Calendar <span class="text-[10px] font-normal text-gray-500">(next 2 weeks)</span></h3>
+    <h3 class="text-sm font-semibold text-gray-300 mb-3">Earnings Calendar <span class="text-[10px] font-normal text-gray-500">(next report, tracked companies)</span></h3>
 
     {% if events %}
     {% set ns = namespace(current_date="") %}
@@ -38,6 +38,6 @@
         {% endfor %}
     </div>
     {% else %}
-    <div class="text-center text-gray-500 text-sm py-6">Loading earnings calendar...</div>
+    <div class="text-center text-gray-500 text-sm py-6">No upcoming earnings dates available</div>
     {% endif %}
 </div>

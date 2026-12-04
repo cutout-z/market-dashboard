@@ -1,7 +1,7 @@
 """Economy indicators — live data from FRED + IMF DataMapper API.
 
 Replaces the static DEFAULT_ECONOMY_DATA with:
-- FRED: CPI YoY + Unemployment, monthly, 8 countries
+- FRED: CPI YoY (USA, EU) + Unemployment, monthly
 - IMF DataMapper (WEO): GDP $T, GDP Growth, Budget/GDP, Govt Debt/GDP,
   Current Acct/GDP, CPI fallback — all 10 countries, latest available year
 
@@ -45,17 +45,11 @@ def _get_fred_key() -> str | None:
         return None
 
 
-# CPI YoY % — growth same period prior year, monthly (OECD via FRED)
+# CPI index levels FRED still updates, turned into change on a year ago. Every other country,
+# and these when FRED has nothing recent, takes the IMF annual figure.
 FRED_CPI_SERIES = {
-    "USA":       "CPALTT01USM659N",
-    "EU":        "EA19CPALTT01GYM",
-    "Germany":   "CPALTT01DEM659N",
-    "Japan":     "CPALTT01JPM659N",
-    "UK":        "CPALTT01GBM659N",
-    "France":    "CPALTT01FRM659N",
-    "Canada":    "CPALTT01CAM659N",
-    "Australia": "CPALTT01AUM659N",
-    # China and India: no reliable monthly YoY series on FRED; fall back to IMF annual
+    "USA": "CPIAUCSL",
+    "EU":  "CP0000EZ19M086NEST",
 }
 
 # Harmonised unemployment rate %, monthly (OECD via FRED)
@@ -138,7 +132,9 @@ def _fmt_gdp_t(val_billions: float) -> str:
 
 # ─── Fetch helpers ────────────────────────────────────────────────────────────
 
-async def _fetch_fred_latest(client: httpx.AsyncClient, key: str, series_id: str) -> float | None:
+async def _fetch_fred_latest(
+    client: httpx.AsyncClient, key: str, series_id: str, units: str = "lin"
+) -> float | None:
     """Fetch the latest non-missing value from a FRED series.
 
     Returns None if the most recent observation is more than 18 months old —
@@ -154,6 +150,7 @@ async def _fetch_fred_latest(client: httpx.AsyncClient, key: str, series_id: str
             "api_key": key,
             "file_type": "json",
             "sort_order": "desc",
+            "units": units,
             "limit": 3,
         })
         if resp.status_code != 200:
@@ -214,7 +211,7 @@ async def _build_economy_data() -> dict:
         if fred_key:
             for country, series_id in FRED_CPI_SERIES.items():
                 fred_keys.append(("cpi", country))
-                fred_coros.append(_fetch_fred_latest(client, fred_key, series_id))
+                fred_coros.append(_fetch_fred_latest(client, fred_key, series_id, "pc1"))
             for country, series_id in FRED_UNEMPLOYMENT_SERIES.items():
                 fred_keys.append(("unemp", country))
                 fred_coros.append(_fetch_fred_latest(client, fred_key, series_id))
@@ -233,6 +230,7 @@ async def _build_economy_data() -> dict:
     imf_results = all_results[len(fred_coros):]
 
     # ── Merge FRED results ──
+    cpi_from_fred = set()
     for (kind, country), result in zip(fred_keys, fred_results):
         if isinstance(result, Exception) or result is None:
             continue
@@ -240,6 +238,7 @@ async def _build_economy_data() -> dict:
             continue
         if kind == "cpi":
             data[country]["Inflation Rate"] = _fmt_pct(result)
+            cpi_from_fred.add(country)
         elif kind == "unemp":
             data[country]["Unemployment"] = _fmt_pct(result)
         elif kind == "rate":
@@ -261,8 +260,8 @@ async def _build_economy_data() -> dict:
             elif imf_indicator == "NGDP_RPCH":
                 data[dashboard_country]["GDP Growth"] = _fmt_pct(val)
             elif imf_indicator == "PCPIPCH":
-                # IMF annual CPI as fallback for countries not covered by FRED monthly
-                if dashboard_country not in FRED_CPI_SERIES:
+                # IMF annual CPI wherever FRED gave no monthly figure
+                if dashboard_country not in cpi_from_fred:
                     data[dashboard_country]["Inflation Rate"] = _fmt_pct(val)
             elif imf_indicator == "GGXCNL_NGDP":
                 data[dashboard_country]["Budget/GDP"] = _fmt_pct(val)

@@ -1,9 +1,12 @@
 """Historical OHLCV data loader — reads Parquet into memory on startup."""
 
 import logging
+import json
 from pathlib import Path
 
 import pandas as pd
+
+from app.sources import base
 
 logger = logging.getLogger("market-dashboard")
 
@@ -11,21 +14,57 @@ HISTORY_DIR = Path(__file__).resolve().parent.parent / "data" / "history"
 PARQUET_PATH = HISTORY_DIR / "prices.parquet"
 
 
+def refreshed_dir() -> Path:
+    """Where app/sources/price_history.py keeps its newer copy (gitignored)."""
+    return base.CACHE_DIR / "history"
+
+
+def _end(meta_path: Path) -> str:
+    try:
+        return json.loads(meta_path.read_text())["date_range"]["end"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def active_dir() -> Path:
+    """The refreshed copy if it ends later than the committed history, else the committed one."""
+    fresh = refreshed_dir()
+    if (fresh / "prices.parquet").exists() and _end(fresh / "metadata.json") > _end(HISTORY_DIR / "metadata.json"):
+        return fresh
+    return HISTORY_DIR
+
+
+def active_stamp() -> tuple[str, int] | None:
+    """Which history file is active and when it was written."""
+    path = active_dir() / PARQUET_PATH.name
+    return (str(path), path.stat().st_mtime_ns) if path.exists() else None
+
+
 class HistoricalData:
     """Singleton that loads the Parquet file once and serves DataFrame queries."""
 
     _df: pd.DataFrame | None = None
+    _stamp: tuple[str, int] | None = None
 
     @classmethod
     def load(cls):
         """Load Parquet into memory. Call once during app startup."""
-        if not PARQUET_PATH.exists():
-            logger.warning("No historical data at %s — skipping", PARQUET_PATH)
+        path = active_dir() / PARQUET_PATH.name
+        if not path.exists():
+            logger.warning("No historical data at %s — skipping", path)
             return
-        cls._df = pd.read_parquet(PARQUET_PATH)
-        cls._df["date"] = pd.to_datetime(cls._df["date"])
-        n_symbols = cls._df["symbol"].nunique()
-        logger.info("Loaded historical data: %s rows, %d symbols", f"{len(cls._df):,}", n_symbols)
+        df = pd.read_parquet(path)
+        df["date"] = pd.to_datetime(df["date"])
+        cls.use(df)
+
+    @classmethod
+    def use(cls, df: pd.DataFrame):
+        cls._df = df
+        cls._stamp = active_stamp()
+
+    @classmethod
+    def loaded_stamp(cls) -> tuple[str, int] | None:
+        return cls._stamp
 
     @classmethod
     def is_loaded(cls) -> bool:

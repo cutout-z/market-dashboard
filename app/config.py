@@ -13,7 +13,7 @@ REFRESH_BONDS = 60
 REFRESH_ECONOMY = 3600  # hourly
 REFRESH_POLYMARKET = 120
 REFRESH_NEWS = 120
-REFRESH_CALENDAR = 300  # 5 min
+REFRESH_CALENDAR = 3600  # hourly: the weekly feed rate-limits (429) when several instances poll it
 REFRESH_MOVERS = 300    # 5 min
 REFRESH_OPTIONS = 300   # 5 min
 
@@ -228,20 +228,22 @@ ECONOMY_INDICATORS = [
 
 # ─── Economy Historical (FRED series for time-series charts) ───
 ECONOMY_HISTORICAL = {
+    # Real GDP levels (the OECD growth series NAEXKP06* were retired); FRED turns them into
+    # quarter-on-quarter change, see ECONOMY_HISTORICAL_UNITS.
     "GDP Growth (% QoQ)": {
-        "USA":       "A191RL1Q225SBEA",
-        "UK":        "NAEXKP06GBQ189S",
-        "Japan":     "NAEXKP06JPQ189S",
-        "Eurozone":  "NAEXKP06EZQ189S",
-        "Australia": "NAEXKP06AUQ189S",
-        "Canada":    "NAEXKP06CAQ189S",
+        "USA":       "GDPC1",
+        "UK":        "NGDPRSAXDCGBQ",
+        "Japan":     "JPNRGDPEXP",
+        "Eurozone":  "CLVMEURSCAB1GQEA19",
+        "Australia": "NGDPRSAXDCAUQ",
+        "Canada":    "NGDPRSAXDCCAQ",
     },
     "Inflation (% YoY)": {
-        "USA":       "CPALTT01USM659N",
+        "USA":       "CPIAUCSL",
         "UK":        "CPALTT01GBM659N",
         "Japan":     "CPALTT01JPM659N",
-        "Eurozone":  "EA19CPALTT01GYM",
-        "Australia": "CPALTT01AUM659N",
+        "Eurozone":  "CP0000EZ19M086NEST",
+        "Australia": "CPALTT01AUQ659N",  # quarterly; the monthly series was retired
         "Canada":    "CPALTT01CAM659N",
     },
     "Unemployment (%)": {
@@ -260,6 +262,12 @@ ECONOMY_HISTORICAL = {
         "Australia": "IRSTCI01AUM156N",
         "Canada":    "IR3TIB01CAM156N",
     },
+}
+# FRED unit transform per indicator or series (default: the series as published).
+ECONOMY_HISTORICAL_UNITS = {
+    "GDP Growth (% QoQ)": "pch",
+    "CPIAUCSL": "pc1",  # price index levels, as change on a year ago
+    "CP0000EZ19M086NEST": "pc1",
 }
 REFRESH_ECONOMY_HISTORICAL = 21600  # 6 hours
 
