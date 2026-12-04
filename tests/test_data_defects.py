@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -135,6 +135,33 @@ def test_one_current_symbol_does_not_hide_stale_ones(monkeypatch):
 def test_merge_keeps_old_rows_when_the_download_ends_earlier():
     old, new = _frame("A", 100, "2026-12-03"), _frame("A", 100, "2026-11-01", 2.0)
     assert set(price_history.merge_history(old, new)["close"]) == {1.0}
+
+
+def test_imf_inflation_fills_in_when_fred_has_none(monkeypatch):
+    from app.sources import economy_live
+
+    async def fred(client, key, series_id, units="lin"):
+        return 3.72 if (series_id, units) == ("CPIAUCSL", "pc1") else None
+
+    async def imf(client, indicator, codes):
+        return {c: 9.9 for c in codes} if indicator == "PCPIPCH" else {}
+
+    monkeypatch.setattr(economy_live, "_get_fred_key", lambda: "k")
+    monkeypatch.setattr(economy_live, "_fetch_fred_latest", fred)
+    monkeypatch.setattr(economy_live, "_fetch_imf_indicator", imf)
+    data = asyncio.run(economy_live._build_economy_data())
+    assert data["USA"]["Inflation Rate"] == "3.7%"
+    assert {data[c]["Inflation Rate"] for c in ("EU", "UK", "Japan", "Australia")} == {"9.9%"}
+
+
+def test_calendar_flags_follow_the_clock():
+    from app.sources.calendar import with_time_flags
+
+    ev = [{"date": "2026-12-03", "time": "10:00"}, {"date": "2026-12-04", "time": "08:30"}, {"date": "2026-12-05", "time": "10:00"}]
+    before = with_time_flags(ev, datetime(2026, 12, 4, 13, 0, tzinfo=timezone.utc))  # 08:00 in New York
+    after = with_time_flags(ev, datetime(2026, 12, 4, 14, 0, tzinfo=timezone.utc))
+    assert [(e["day_label"], e["is_past"]) for e in before] == [("Today", False), ("Tomorrow", False)]
+    assert after[0]["is_past"] is True
 
 
 def test_analysis_charts_do_not_share_a_layout():

@@ -1,11 +1,30 @@
 """Economic calendar via ForexFactory JSON feed."""
 
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from app.config import REFRESH_CALENDAR, FOREXFACTORY_CALENDAR_URL
 from app.sources.base import BaseSource, logger
+
+
+def with_time_flags(events: list[dict], now: datetime) -> list[dict]:
+    """Events with today/past flags as of `now`: the cache is up to an hour old.
+
+    Event dates and times are New York's. Days already over are left out.
+    """
+    new_york = ZoneInfo("America/New_York")
+    today = now.astimezone(new_york).date()
+    out = []
+    for e in events:
+        when = datetime.fromisoformat(f"{e['date']}T{e['time']}").replace(tzinfo=new_york)
+        days = (when.date() - today).days
+        if days < 0:
+            continue
+        label = {0: "Today", 1: "Tomorrow"}.get(days, when.strftime("%a %d %b"))
+        out.append(e | {"is_today": days == 0, "is_past": when < now, "day_label": label})
+    return out
 
 
 class CalendarSource(BaseSource):

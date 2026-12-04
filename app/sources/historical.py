@@ -65,8 +65,6 @@ class HistoricalData:
     @classmethod
     def loaded_stamp(cls) -> tuple[str, int] | None:
         return cls._stamp
-        n_symbols = cls._df["symbol"].nunique()
-        logger.info("Loaded historical data: %s rows, %d symbols", f"{len(cls._df):,}", n_symbols)
 
     @classmethod
     def is_loaded(cls) -> bool:

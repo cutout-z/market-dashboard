@@ -1,7 +1,7 @@
 """HTMX partial endpoints — one per dashboard panel."""
 
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import re
@@ -20,7 +20,7 @@ from app.sources.economy_live import EconomyLiveSource
 from app.sources.polymarket import PolymarketSource
 from app.sources.news import NewsSource
 from app.sources.pulse import PulseSource
-from app.sources.calendar import CalendarSource
+from app.sources.calendar import CalendarSource, with_time_flags
 from app.sources.movers import MoversSource
 from app.sources.fred import FredYieldSource, FredEconomySource
 from app.sources.options import OptionsSkewSource
@@ -235,7 +235,7 @@ async def partial_news_feed(request: Request):
 async def partial_calendar(request: Request):
     data = calendar_source.get_cached() or {"events": []}
     return templates.TemplateResponse(request, "partials/calendar.html", {
-        "events": data.get("events", []),
+        "events": with_time_flags(data.get("events", []), datetime.now(timezone.utc)),
         "error": data.get("error"),
     })
 
@@ -302,7 +302,7 @@ async def partial_pulse_vix_term(request: Request):
 @router.get("/vol-countdown", response_class=HTMLResponse)
 async def partial_vol_countdown(request: Request):
     data = calendar_source.get_cached() or {"events": []}
-    events = data.get("events", [])
+    events = with_time_flags(data.get("events", []), datetime.now(timezone.utc))
     # Find next future high-impact event
     next_event = None
     for e in events:
