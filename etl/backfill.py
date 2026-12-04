@@ -47,10 +47,14 @@ def _download_batch(symbols: list[str], period: str = "max", start: str | None =
     frames = []
     for sym in symbols:
         try:
-            if len(symbols) == 1:
+            if isinstance(raw.columns, pd.MultiIndex):
+                # group_by="ticker": (ticker, field) columns, even for one symbol
+                df = raw[sym].copy()
+            elif len(symbols) == 1:
+                # Older yfinance returns a flat frame for a single symbol
                 df = raw.copy()
             else:
-                df = raw[sym].copy()
+                raise KeyError(sym)
             df = df.dropna(how="all")
             if df.empty:
                 continue

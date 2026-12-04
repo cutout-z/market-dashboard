@@ -14,8 +14,7 @@
     </div>
     <div class="text-sm font-mono font-bold tabular-nums"
          id="vol-countdown-timer"
-         data-event-date="{{ event.date }}"
-         data-event-time="{{ event.time }}"
+         data-event-start="{{ event.start_utc }}"
          style="color: #fbbf24;">
         --:--:--
     </div>
@@ -39,9 +38,8 @@
 (function() {
     var el = document.getElementById('vol-countdown-timer');
     if (!el) return;
-    var dateStr = el.dataset.eventDate;
-    var timeStr = el.dataset.eventTime;
-    var eventTime = new Date(dateStr + 'T' + timeStr + ':00');
+    var eventTime = new Date(el.dataset.eventStart);
+    if (isNaN(eventTime.getTime())) { el.textContent = '--:--:--'; return; }   // no instant (e.g. an old process after a pull): never show NaN
 
     function tick() {
         var now = new Date();
