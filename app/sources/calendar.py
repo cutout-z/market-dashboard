@@ -23,7 +23,13 @@ def with_time_flags(events: list[dict], now: datetime) -> list[dict]:
         if days < 0:
             continue
         label = {0: "Today", 1: "Tomorrow"}.get(days, when.strftime("%a %d %b"))
-        out.append(e | {"is_today": days == 0, "is_past": when < now, "day_label": label})
+        out.append(e | {
+            "is_today": days == 0,
+            "is_past": when < now,
+            "day_label": label,
+            # Unambiguous instant for clients: they must not read date + time in their own zone.
+            "start_utc": when.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+        })
     return out
 
 
