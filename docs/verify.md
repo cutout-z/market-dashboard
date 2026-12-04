@@ -45,23 +45,15 @@ Then look at the result yourself: run with `--keep` and open the screenshots in 
 (`uvicorn app.main:app --host 127.0.0.1 --port 9215`) and open them in a browser. A layout
 that is broken but still full of data passes every scripted check.
 
-## Known warnings (2026-11-23)
+## Known warnings (2026-12-04)
 
 These come up on a healthy run. A new one is a finding:
 
 - `economic_calendar` empty with `HTTP 429`: ForexFactory rate-limits, and the live service
   polls it too. Only a 429 is tolerated; any other error fails.
-- `earnings` empty: FMP answers the earnings calendar with HTTP 403 (the live cache last had
-  data in 2026-05). An empty result with no error is tolerated, so the recipe cannot catch a
-  broken earnings change; an error such as a missing FMP key fails.
-- `/bonds` shows "No yield data available" once: the UK Gilt curve, because every UK yield the
-  `intl_bonds` source returns is null (the live page too). `KNOWN_GAPS` in the script allows
-  that one; a second empty panel fails. Remove the entry when the UK feed is fixed.
 - `cot` older than 14 days fails when the CFTC delays its weekly report (a holiday or a
   government shutdown): check the CFTC release schedule before treating it as a code fault.
-- Price history ends 2026-05-11: `app/data/history/` is committed data written by
-  `etl/backfill.py`, not refreshed since.
-- Upstream errors: several OECD series on FRED answer HTTP 400 (retired), and repeated runs hit
+- Upstream errors: repeated runs hit
   FRED's HTTP 429, which thins the `/economy` charts. If FRED is rate-limiting, wait a few
   minutes and re-run.
 

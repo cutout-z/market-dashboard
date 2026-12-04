@@ -1,5 +1,6 @@
 """International government bond yields from central bank sources.
 
+- UK: Bank of England database (daily CSV)
 - Australia: RBA Table F2 (daily CSV)
 - Japan: Ministry of Finance JGB yields (daily CSV)
 - Euro Area: ECB Yield Curve API (daily, Svensson model spot rates)
@@ -14,13 +15,12 @@ import httpx
 from app.sources.base import BaseSource, logger
 
 # ─── URLs ───
-# UK Gilts from Bank of England (IUMAAJNB = 2Y, IUMALNPY = 5Y, IUMAMNPY = 10Y, IUMASNPY = 20Y, IUMAVNPY = 30Y)
+# UK Gilts from Bank of England: daily nominal par yields. The database publishes these at
+# 5, 10 and 20 years only (there is no 2Y or 30Y series).
 BOE_GILT_SERIES = [
-    {"series": "IUMAAJNB", "name": "2-Year",  "maturity": 2},
-    {"series": "IUMALNPY", "name": "5-Year",  "maturity": 5},
-    {"series": "IUMAMNPY", "name": "10-Year", "maturity": 10},
-    {"series": "IUMASNPY", "name": "20-Year", "maturity": 20},
-    {"series": "IUMAVNPY", "name": "30-Year", "maturity": 30},
+    {"series": "IUDSNPY", "name": "5-Year",  "maturity": 5},
+    {"series": "IUDMNPY", "name": "10-Year", "maturity": 10},
+    {"series": "IUDLNPY", "name": "20-Year", "maturity": 20},
 ]
 BOE_URL_TEMPLATE = "https://www.bankofengland.co.uk/boeapps/database/_iadb-fromshowcolumns.asp?csv.x=yes&Datefrom=01/Jan/2024&Dateto=now&SeriesCodes={codes}&CSVF=TN&UsingCodes=Y&VPD=Y&VFD=N"
 

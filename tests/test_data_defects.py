@@ -1,0 +1,124 @@
+"""Guards for the data defects the verify recipe found (2026-11-23)."""
+
+import asyncio
+import json
+import re
+from datetime import date, timedelta
+from pathlib import Path
+
+import httpx
+import pandas as pd
+import pytest
+
+from app import config
+from app.sources import base, earnings, historical, intl_bonds, price_history
+from app.sources.historical import HistoricalData
+
+
+def test_gilt_yields_parse_from_boe_csv():
+    csv_text = "DATE,IUDSNPY,IUDMNPY,IUDLNPY\r\n30 Nov 2026,4.8535,5.1491,5.4148\r\n01 Dec 2026,4.9129,5.2348,5.5212\r\n"
+    seen = []
+
+    def answer(req):
+        seen.append(str(req.url))
+        return httpx.Response(200, text=csv_text)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as c:
+            return await intl_bonds.IntlBondsSource()._fetch_uk(c)
+
+    out = asyncio.run(run())
+    assert [(y["maturity"], y["value"], y["change"]) for y in out["yields"]] == [
+        (5, 4.913, 0.059), (10, 5.235, 0.086), (20, 5.521, 0.106)]
+    assert out["curve"]["maturities"] == [5, 10, 20]
+    assert "IUDSNPY" in seen[0] and "IUDLNPY" in seen[0]
+
+
+def test_no_retired_fred_series():
+    used = {s for m in config.ECONOMY_HISTORICAL.values() for s in m.values()}
+    from app.sources.economy_live import FRED_CPI_SERIES
+    used |= set(FRED_CPI_SERIES.values())
+    assert not [s for s in used if s.startswith("NAEXKP06") or s == "CPALTT01AUM659N"]
+    # GDP series are levels, so they must be turned into growth.
+    assert config.ECONOMY_HISTORICAL_UNITS["GDP Growth (% QoQ)"] == "pch"
+
+
+def test_earnings_parse():
+    today = date(2026, 12, 4)
+    cal = {"Earnings Date": [date(2026, 9, 10), date(2026, 12, 15)], "Earnings Average": 1.894, "Revenue Average": 21325430780}
+    ev = earnings.parse_calendar("ORCL", "Oracle", cal, today)
+    assert (ev["date"], ev["eps_estimate"], ev["revenue_estimate"]) == ("2026-12-15", 1.89, 21325430780)
+    assert earnings.parse_calendar("X", "X", {"Earnings Date": [date(2026, 9, 10)]}, today) is None
+    assert earnings.parse_calendar("X", "X", {}, today) is None
+    nan = earnings.parse_calendar("X", "X", {"Earnings Date": [today], "Earnings Average": float("nan")}, today)
+    assert nan["eps_estimate"] is None
+
+
+def test_earnings_outage_is_an_error_not_an_empty_calendar(monkeypatch):
+    monkeypatch.setattr(earnings, "_fetch_calendars", lambda: [])
+    out = asyncio.run(earnings.EarningsSource().fetch())
+    assert out["events"] == [] and "answered" in out["error"]
+
+
+def test_earnings_page_hides_past_dates(client):
+    today = earnings.today_us()
+
+    def ev(s, d):
+        return {"symbol": s, "company": s, "date": d.isoformat(), "timing": "", "eps_estimate": None,
+                "eps_actual": None, "reported": False}
+
+    (base.CACHE_DIR / "earnings.json").write_text(json.dumps(
+        {"events": [ev("OLDCO", today - timedelta(days=200)), ev("NEWCO", today + timedelta(days=1))]}))
+    body = client.get("/partials/earnings").text
+    assert "NEWCO" in body and "OLDCO" not in body
+
+
+def _frame(sym, n, end, close=1.0):
+    return pd.DataFrame({"date": pd.date_range(end=end, periods=n), "symbol": sym, "close": close})
+
+
+def test_merge_replaces_whole_symbols_and_keeps_short_ones():
+    old = pd.concat([_frame("A", 100, "2026-05-11"), _frame("B", 100, "2026-05-11"), _frame("GONE", 10, "2026-05-11")])
+    new = pd.concat([_frame("A", 120, "2026-12-03", 2.0), _frame("B", 20, "2026-12-03", 2.0)])
+    out = price_history.merge_history(old, new)
+    assert set(out.loc[out.symbol == "A", "close"]) == {2.0}  # no splice of old and new prices
+    assert set(out.loc[out.symbol == "B", "close"]) == {1.0}
+    assert (out.symbol == "GONE").sum() == 10
+
+
+def _run_source(monkeypatch, n_symbols):
+    syms = [f"S{i}" for i in range(10)]
+    monkeypatch.setattr(price_history, "all_tracked_symbols", lambda: syms)
+    end = date.today().isoformat()
+    monkeypatch.setattr(price_history, "_download", lambda s: pd.concat([_frame(x, 5, end) for x in s[:n_symbols]]))
+    return asyncio.run(price_history.PriceHistorySource().fetch())
+
+
+def test_stale_history_is_refreshed_and_survives_restart(monkeypatch):
+    monkeypatch.delenv("RENDER", raising=False)
+    HistoricalData.use(_frame("S0", 5, "2026-05-11"))
+    out = _run_source(monkeypatch, 10)
+    assert out["date_range"][1] == date.today().isoformat() and "error" not in out
+    HistoricalData._df = None
+    HistoricalData.load()
+    assert HistoricalData.date_range()[1] == date.today().isoformat()
+    assert historical.active_dir() == base.CACHE_DIR / "history"
+
+
+def test_thin_download_is_thrown_away(monkeypatch):
+    monkeypatch.delenv("RENDER", raising=False)
+    HistoricalData.use(_frame("S0", 5, "2026-05-11"))
+    out = _run_source(monkeypatch, 5)
+    assert "only 5 of 10" in out["error"] and out["date_range"][1] == "2026-05-11"
+
+
+def test_fresh_history_is_not_downloaded(monkeypatch):
+    HistoricalData.use(_frame("S0", 5, date.today().isoformat()))
+    monkeypatch.setattr(price_history, "_download", lambda s: pytest.fail("downloaded"))
+    assert "error" not in asyncio.run(price_history.PriceHistorySource().fetch())
+
+
+def test_analysis_charts_do_not_share_a_layout():
+    html = (Path(__file__).parent.parent / "app/templates/pages/analysis.html").read_text()
+    assert html.count("Plotly.newPlot(") == 1  # only inside draw(), which empties the box first
+    assert len(re.findall(r"var plotlyLayout = freshLayout\(\);", html)) == 5

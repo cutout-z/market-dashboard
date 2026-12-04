@@ -1,61 +1,72 @@
-"""Earnings calendar — upcoming earnings releases via FMP API."""
+"""Earnings calendar — the next report date of each tracked company, from Yahoo (yfinance).
 
-import httpx
-from datetime import datetime, timedelta
+FMP's market-wide calendar answers HTTP 403 on the free plan, so this covers MAG7_STOCKS only.
+"""
 
+import asyncio
+import math
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+from app.config import MAG7_STOCKS
 from app.sources.base import BaseSource, logger
-from app.sources.fmp import get_earnings_calendar, get_fmp_key
+
+MIN_ANSWER_SHARE = 0.5  # fewer companies answering than this is an outage, not a calendar
+
+
+def today_us() -> date:
+    """Today on the US exchanges' calendar; the server may run in another timezone."""
+    return datetime.now(ZoneInfo("America/New_York")).date()
+
+
+def _num(val) -> float | None:
+    return val if isinstance(val, (int, float)) and math.isfinite(val) else None
+
+
+def parse_calendar(symbol: str, name: str, cal: dict, today: date) -> dict | None:
+    """One event from yfinance's Ticker.calendar, or None when no upcoming date is known."""
+    upcoming = sorted(d for d in cal.get("Earnings Date") or [] if d >= today)
+    if not upcoming:
+        return None
+    eps = _num(cal.get("Earnings Average"))
+    return {
+        "symbol": symbol,
+        "company": name,
+        "date": upcoming[0].isoformat(),
+        "timing": "",  # Yahoo's calendar has no time of day and no actuals
+        "eps_estimate": round(eps, 2) if eps is not None else None,
+        "eps_actual": None,
+        "revenue_estimate": _num(cal.get("Revenue Average")),
+        "revenue_actual": None,
+        "reported": False,
+    }
+
+
+def _fetch_calendars() -> list[tuple[str, str, dict]]:
+    import yfinance as yf
+
+    out = []
+    for stock in MAG7_STOCKS:
+        try:
+            cal = yf.Ticker(stock["symbol"]).calendar
+            if cal:
+                out.append((stock["symbol"], stock["name"], cal))
+        except Exception as e:
+            logger.warning("Earnings date %s error: %s", stock["symbol"], e)
+    return out
 
 
 class EarningsSource(BaseSource):
     cache_key = "earnings"
-    refresh_interval = 3600  # hourly (earnings dates don't change frequently)
+    refresh_interval = 21600  # 6 hours: report dates rarely move
 
     async def fetch(self) -> dict:
-        if not get_fmp_key():
-            return {"events": [], "error": "No FMP API key"}
-
-        today = datetime.now()
-        from_date = today.strftime("%Y-%m-%d")
-        to_date = (today + timedelta(days=13)).strftime("%Y-%m-%d")
-
-        async with httpx.AsyncClient(timeout=15) as client:
-            raw = await get_earnings_calendar(client, from_date, to_date)
-
-        events = []
-        for e in raw:
-            symbol = e.get("symbol", "")
-            if not symbol:
-                continue
-
-            timing_raw = e.get("time", "")
-            if timing_raw in ("bmo", "before market open"):
-                timing = "BMO"
-            elif timing_raw in ("amc", "after market close"):
-                timing = "AMC"
-            else:
-                timing = timing_raw.upper() if timing_raw else ""
-
-            eps_est = e.get("epsEstimated")
-            eps_act = e.get("eps")
-            revenue_est = e.get("revenueEstimated")
-            revenue_act = e.get("revenue")
-
-            events.append({
-                "symbol": symbol,
-                "company": (e.get("name") or symbol)[:40],
-                "date": e.get("date", ""),
-                "timing": timing,
-                "eps_estimate": round(eps_est, 2) if eps_est is not None else None,
-                "eps_actual": round(eps_act, 2) if eps_act is not None else None,
-                "revenue_estimate": revenue_est,
-                "revenue_actual": revenue_act,
-                "reported": eps_act is not None,
-            })
-
-        # Sort by date, then filter to weekdays only
-        events.sort(key=lambda e: e["date"])
-
+        calendars = await asyncio.to_thread(_fetch_calendars)
+        if len(calendars) < len(MAG7_STOCKS) * MIN_ANSWER_SHARE:
+            return {"events": [], "error": f"only {len(calendars)} of {len(MAG7_STOCKS)} companies answered"}
+        today = today_us()
+        events = [e for e in (parse_calendar(s, n, c, today) for s, n, c in calendars) if e]
+        events.sort(key=lambda e: (e["date"], e["symbol"]))
         return {"events": events}
 
     def _has_real_data(self, data: dict) -> bool:

@@ -42,12 +42,6 @@ REVIEW_PORTS = range(9200, 9250)  # the review band (AGENTS.md Facts); 9250-9259
 # Sources allowed to come back empty, each with the reason it is known to and the
 # condition under which it is tolerated. Anything else empty is a failure.
 KNOWN_EMPTY = {
-    # FMP answered the earnings calendar with HTTP 403 on 2026-11-23 and the source
-    # then returns an empty list with no error; the live cache last had data in 2026-05.
-    # Only that error-free empty is tolerated ("No FMP API key" fails), so a broken
-    # earnings change still passes: docs/verify.md lists it under what is not covered.
-    "earnings": ("FMP earnings calendar empty, no error (FMP answered HTTP 403 on 2026-11-23)",
-                 lambda cache: not cache.get("error")),
     # ForexFactory rate-limits; the live service polls it too, so a second instance
     # often gets HTTP 429. Only a 429 is tolerated: any other error fails.
     "economic_calendar": ("ForexFactory rate limit (HTTP 429)",
@@ -65,7 +59,7 @@ EMPTY_STATE = {
     "No news available": None,
     "Loading heatmap data...": None,
     "Loading VIX term structure...": None,
-    "Loading earnings calendar...": "earnings",
+    "Loading earnings calendar...": None,
     "Loading historical data...": None,
     "No prediction market data": None,
     ">No data<": None,
@@ -78,10 +72,7 @@ EMPTY_STATE = {
 # Empty-state texts a healthy main shows today, with how many times each may appear.
 # More than that fails. Each is a live defect, not a design choice; remove the entry
 # when it is fixed.
-KNOWN_GAPS = {
-    # /bonds UK Gilt curve: every UK yield from intl_bonds is null (live too, 2026-11-23).
-    "No yield data available": 1,
-}
+KNOWN_GAPS: dict[str, int] = {}
 # Value fields a quote source fills with a number; a fetch that fails still echoes the
 # configured names and symbols with these as null, which has_data counts as data.
 VALUE_KEYS = ("price", "value")
@@ -111,9 +102,7 @@ PAGE_FLOORS: dict[str, tuple[int, int, int, int]] = {
     "/shocks":      (0, 0, 8, 1800),
     "/signals":     (0, 0, 28, 2300),
 }
-# The committed price history behind /analysis (etl/backfill.py writes it). Reported,
-# not failed: it was already 6 months old when this recipe was written.
-HISTORY_META = REPO / "app" / "data" / "history" / "metadata.json"
+# The price history behind /analysis, as the running app has it loaded.
 HISTORY_MAX_AGE_DAYS = 7
 # Partials that need a query parameter to run their handler.
 PARTIAL_QUERY = {"/partials/commodity-research": "?symbol=GC=F"}
@@ -307,11 +296,11 @@ def step_currency(status: dict) -> None:
         record(age <= max_days, f"{name} newest date",
                f"{newest.date()} ({age:.1f} days old, limit {max_days})")
     try:
-        end = json.loads(HISTORY_META.read_text())["date_range"]["end"]
+        end = status["price_history"]["date_range"][1]
         age = (now.date() - datetime.fromisoformat(end).date()).days
-        record(True if age <= HISTORY_MAX_AGE_DAYS else None, "price history (/analysis) ends",
-               f"{end} ({age} days old; warn over {HISTORY_MAX_AGE_DAYS}; refreshed by etl/backfill.py)")
-    except (OSError, KeyError, ValueError) as e:
+        record(age <= HISTORY_MAX_AGE_DAYS, "price history (/analysis) ends",
+               f"{end} ({age} days old; limit {HISTORY_MAX_AGE_DAYS}; refreshed by app/sources/price_history.py)")
+    except (KeyError, IndexError, ValueError) as e:
         record(False, "price history metadata readable", str(e))
 
 

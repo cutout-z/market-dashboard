@@ -54,8 +54,7 @@ FRED_CPI_SERIES = {
     "UK":        "CPALTT01GBM659N",
     "France":    "CPALTT01FRM659N",
     "Canada":    "CPALTT01CAM659N",
-    "Australia": "CPALTT01AUM659N",
-    # China and India: no reliable monthly YoY series on FRED; fall back to IMF annual
+    # Australia (monthly series retired), China and India: no reliable monthly YoY series on FRED; fall back to IMF annual
 }
 
 # Harmonised unemployment rate %, monthly (OECD via FRED)

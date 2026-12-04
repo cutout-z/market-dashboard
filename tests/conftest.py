@@ -32,7 +32,6 @@ def _tmp_data(monkeypatch, tmp_path):
     Cache miss and empty history = empty state; the Obsidian vault is an empty dir.
     """
     from app.sources import base, historical
-    import app.routes.pages as pages
     import app.routes.partials as partials
     import data_quality.collector as collector
     import data_quality.findings as dq_findings
@@ -46,7 +45,6 @@ def _tmp_data(monkeypatch, tmp_path):
     monkeypatch.setattr(base, "CACHE_DIR", cache)
     monkeypatch.setattr(historical, "HISTORY_DIR", history)
     monkeypatch.setattr(historical, "PARQUET_PATH", history / "prices.parquet")
-    monkeypatch.setattr(pages, "HISTORY_DIR", history)
     monkeypatch.setattr(historical.HistoricalData, "_df", None, raising=False)
     vault = tmp_path / "vault" / "Commodities"
     vault.mkdir(parents=True)

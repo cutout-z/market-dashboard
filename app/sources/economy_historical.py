@@ -6,7 +6,7 @@ from pathlib import Path
 
 import httpx
 
-from app.config import ECONOMY_HISTORICAL, REFRESH_ECONOMY_HISTORICAL
+from app.config import ECONOMY_HISTORICAL, ECONOMY_HISTORICAL_UNITS, REFRESH_ECONOMY_HISTORICAL
 from app.sources.base import BaseSource, logger
 
 # Read FRED API key — env var first (cloud), OpenBB settings as local fallback
@@ -46,6 +46,7 @@ class EconomyHistoricalSource(BaseSource):
                             "api_key": key,
                             "file_type": "json",
                             "sort_order": "asc",
+                            "units": ECONOMY_HISTORICAL_UNITS.get(indicator_name, "lin"),
                             "observation_start": "2015-01-01",
                         })
                         if resp.status_code != 200:

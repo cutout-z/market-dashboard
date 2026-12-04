@@ -7,7 +7,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
-from app.sources.historical import HistoricalData, HISTORY_DIR
+from app.sources.historical import HistoricalData, active_dir
 from app.routes.partials import ALL_SOURCES, shocks_source
 
 router = APIRouter()
@@ -75,7 +75,7 @@ router.add_api_route("/signals", _page("signals.html"), methods=["GET"], respons
 # Analysis (needs context data)
 @router.get("/analysis", response_class=HTMLResponse)
 async def page_analysis(request: Request):
-    meta_path = HISTORY_DIR / "metadata.json"
+    meta_path = active_dir() / "metadata.json"
     history_meta = json.loads(meta_path.read_text()) if meta_path.exists() else None
     return templates.TemplateResponse(request, "pages/analysis.html", {
         "symbols": HistoricalData.symbols(),
