@@ -12,6 +12,7 @@ cents to dollars), so an old and a new download of one symbol do not join. A sym
 longer serves, or serves much less of, keeps its stored rows.
 """
 
+import math
 import argparse
 import json
 import logging
@@ -75,7 +76,18 @@ def fix_unit_slips(df: pd.DataFrame) -> pd.DataFrame:
     if slipped.any():
         for sym, n in df.loc[slipped, "symbol"].value_counts().items():
             logger.warning("Rescaled %d unit-slip bar(s) for %s", n, sym)
-        df.loc[slipped, price_cols] = df.loc[slipped, price_cols].mul(factor[slipped], axis=0)
+        # The factor comes from close; open/high/low are scaled only where that brings them nearer the
+        # fixed close (Yahoo's 6J=F 2001-12-17 bar has only its close a decimal place off).
+        fixed_close = df.loc[slipped, "close"] * factor[slipped]
+        for col in price_cols:
+            v = df.loc[slipped, col]
+            if col == "close":
+                df.loc[slipped, col] = fixed_close
+                continue
+            scaled = v * factor[slipped]
+            nearer = (scaled / fixed_close).apply(lambda x: abs(math.log(x)) if x > 0 else math.inf) < \
+                     (v / fixed_close).apply(lambda x: abs(math.log(x)) if x > 0 else math.inf)
+            df.loc[nearer[nearer].index, col] = scaled[nearer]
     return df
 
 

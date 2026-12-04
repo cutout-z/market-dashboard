@@ -105,3 +105,14 @@ def test_unfinished_bar_is_dropped(hist, monkeypatch):
     monkeypatch.setattr(backfill.yf, "download", _yahoo({"AAA": _rows("AAA", NEW_DAYS, [3.0] * 8)}))
     out = backfill.backfill(["AAA"])
     assert out["date"].max() == pd.Timestamp("2026-11-06")
+
+
+def test_unit_slip_leaves_right_open_high_low_alone():
+    """Yahoo's 6J=F 2001-12-17 shape: only the close is a decimal place off."""
+    df = pd.DataFrame({"date": pd.to_datetime(["2001-12-14", "2001-12-17", "2001-12-18"]), "symbol": "6J=F",
+                       "open": [0.00780, 0.007823, 0.00784], "high": [0.00785, 0.007863, 0.00786],
+                       "low": [0.00778, 0.007815, 0.00781], "close": [0.00781, 0.000783, 0.00785], "volume": 1.0})
+    out = backfill.fix_unit_slips(df)
+    bar = out.iloc[1]
+    assert bar["close"] == pytest.approx(0.00783)
+    assert (bar["open"], bar["high"], bar["low"]) == (0.007823, 0.007863, 0.007815)
