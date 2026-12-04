@@ -70,7 +70,7 @@ def merge_history(old: pd.DataFrame | None, new: pd.DataFrame) -> pd.DataFrame:
 
 
 def _download(symbols: list[str]) -> pd.DataFrame:
-    from etl.backfill import BATCH_PAUSE, BATCH_SIZE, _download_batch
+    from etl.backfill import BATCH_PAUSE, BATCH_SIZE, _download_batch, fix_unit_slips
 
     frames = []
     for i in range(0, len(symbols), BATCH_SIZE):
@@ -78,7 +78,9 @@ def _download(symbols: list[str]) -> pd.DataFrame:
         if not df.empty:
             frames.append(df)
         time.sleep(BATCH_PAUSE)
-    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["date", "symbol", "close"])
+    if not frames:
+        return pd.DataFrame(columns=["date", "symbol", "close"])
+    return fix_unit_slips(pd.concat(frames, ignore_index=True))
 
 
 def _build_and_save(old: pd.DataFrame | None) -> pd.DataFrame:
