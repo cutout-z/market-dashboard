@@ -201,12 +201,16 @@ def backfill(symbols: list[str], incremental: bool = False) -> pd.DataFrame:
 
 def main():
     parser = argparse.ArgumentParser(description="Backfill historical OHLCV data")
-    parser.add_argument("--incremental", action="store_true", help="Only fetch since last update")
+    parser.add_argument(
+        "--incremental",
+        action="store_true",
+        help="Accepted for old job definitions; same as a full backfill (whole history per symbol)",
+    )
     parser.add_argument("--symbols", nargs="+", help="Specific symbols (default: all tracked)")
     args = parser.parse_args()
 
     symbols = args.symbols or all_tracked_symbols()
-    logger.info("Backfilling %d symbols (%s)", len(symbols), "incremental" if args.incremental else "full")
+    logger.info("Backfilling %d symbols (full history)", len(symbols))
 
     backfill(symbols, incremental=args.incremental)
 
