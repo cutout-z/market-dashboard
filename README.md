@@ -6,7 +6,7 @@ Local-first market monitoring dashboard. Bloomberg morning stack concept built f
 
 The private runtime is the owner's own server. The `deploy/*.service`, `deploy/*.timer`
 and `deploy/setup.sh` files are kept only as VPS rollback artifacts; do not infer the
-active scheduler from them. There is no public instance: the one on Render was retired on 2026-12-17.
+active scheduler from them. There is no public instance.
 
 ## Running Locally
 

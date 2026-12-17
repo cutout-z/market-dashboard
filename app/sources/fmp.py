@@ -29,7 +29,7 @@ def get_fmp_key() -> str | None:
     if _FMP_API_KEY:
         return _FMP_API_KEY
 
-    # 1. Environment variable (Docker / Render)
+    # 1. Environment variable (Docker)
     env_key = os.environ.get("FMP_API_KEY")
     if env_key:
         _FMP_API_KEY = env_key
