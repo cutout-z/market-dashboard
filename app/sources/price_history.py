@@ -119,8 +119,7 @@ class PriceHistorySource(BaseSource):
             HistoricalData.load()  # the backfill job may have written newer files
         end = typical_end(HistoricalData._df)
         due = end is None or end < wanted
-        # Render's free plan has too little memory for the download; it keeps the committed file.
-        if due and not os.environ.get("RENDER") and time.monotonic() - self._last_ok > MIN_GAP:
+        if due and time.monotonic() - self._last_ok > MIN_GAP:
             try:
                 df = await asyncio.to_thread(_build_and_save, HistoricalData._df)
                 HistoricalData.use(df)  # on the event loop, so no request sees a half swap

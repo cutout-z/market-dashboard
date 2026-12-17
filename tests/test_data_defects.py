@@ -96,7 +96,6 @@ def _run_source(monkeypatch, n_symbols):
 
 
 def test_stale_history_is_refreshed_and_survives_restart(monkeypatch):
-    monkeypatch.delenv("RENDER", raising=False)
     HistoricalData.use(_frame("S0", 5, "2026-05-11"))
     out = _run_source(monkeypatch, 10)
     assert out["date_range"][1] == price_history.last_weekday_before(price_history.today_us()).isoformat() and "error" not in out
@@ -107,7 +106,6 @@ def test_stale_history_is_refreshed_and_survives_restart(monkeypatch):
 
 
 def test_thin_download_is_thrown_away(monkeypatch):
-    monkeypatch.delenv("RENDER", raising=False)
     HistoricalData.use(_frame("S0", 5, "2026-05-11"))
     out = _run_source(monkeypatch, 5)
     assert "only 5 of 10" in out["error"] and out["date_range"][1] == "2026-05-11"
