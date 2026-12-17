@@ -68,7 +68,7 @@ These come up on a healthy run. A new one is a finding:
 - Interactions: tab and period switches, the `/analysis` symbol picker, HTMX auto-refresh after
   the first load.
 - Correctness of the numbers against their source (it checks that data exists and is recent).
-- The public Render deployment and the live service on 8060; the background ETL (`etl/`,
+- The live service on 8060; the background ETL (`etl/`,
   `worker*.py`) and the autoresearch layers (`signals/`, `news_classification/`, `data_quality/`).
 - Sources tolerated as empty above.
 
