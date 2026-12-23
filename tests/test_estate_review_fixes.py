@@ -3,7 +3,7 @@
 import asyncio
 import json
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 
 from app import config
-from app.sources import base, economy_live, fedwatch, fred, mag7, news, polymarket
+from app.sources import base, economy_live, fedwatch, fred, mag7, news, polymarket, price_history
 from app.sources.earnings import today_us
 from app.sources.historical import HistoricalData
 
@@ -57,11 +57,22 @@ def test_delisted_lumber_replaced_and_hnrg_not_etf():
     assert "LBS=F" not in config.COMMODITY_FORWARD_MAP
     assert "LBR=F" in config.COMMODITY_LOOKUP
     assert config.COMMODITY_FORWARD_MAP.get("LBR=F") == ("LBR", "CME")
+    # CME Lumber lists odd months only; December + 12m must snap to Jan (F), not Dec (Z)
+    assert config.get_forward_symbol("LBR", "CME", months=12, now=datetime(2026, 12, 23)) == "LBRF28.CME"
 
     hnrg = config.COMMODITY_LOOKUP["HNRG"]
     assert "ETF" not in hnrg["name"].upper()
     assert "ETF" not in hnrg["benchmark"].upper()
     assert "Hallador" in hnrg["benchmark"]
+
+
+def test_stale_symbols_ignores_retired_untracked_symbols(monkeypatch):
+    df = pd.concat([
+        pd.DataFrame({"date": pd.to_datetime(["2026-12-21"]), "symbol": ["LBR=F"], "close": [535.0]}),
+        pd.DataFrame({"date": pd.to_datetime(["2025-01-01"]), "symbol": ["LBS=F"], "close": [500.0]}),
+    ], ignore_index=True)
+    monkeypatch.setattr(price_history, "all_tracked_symbols", lambda: ["LBR=F"])
+    assert price_history.stale_symbols(df, date(2026, 12, 23)) == []
 
 
 # ─── Economy policy & benchmark rates ───
@@ -137,11 +148,47 @@ def test_fred_economy_fetches_us_range_and_skips_stale_rates(monkeypatch):
     assert by_country["UK"]["value"] is None
 
 
+def test_partial_us_target_range_not_reported_as_full_range(monkeypatch):
+    today = date(2026, 12, 23)
+    # DFEDTARU succeeds, DFEDTARL fails -> must not report single bound as "Fed Funds Target Range"
+    def handler(request: httpx.Request) -> httpx.Response:
+        sid = request.url.params.get("series_id", "")
+        if sid == "DFEDTARU":
+            return httpx.Response(200, json={"observations": [{"date": today.isoformat(), "value": "4.25"}]})
+        return httpx.Response(500, json={})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await fred._fetch_fred_series_list(
+                c, "k", [config.CENTRAL_BANK_RATES[0]], max_age_days=365, today=today
+            )
+
+    out = asyncio.run(run())
+    assert out[0]["value"] is None
+    assert "range_display" not in out[0]
+
+    # economy_live also refuses a single half-range bound
+    async def fake_fred(client, key, series_id, units="lin"):
+        return 4.25 if series_id == "DFEDTARU" else None
+
+    async def fake_imf(client, indicator, codes):
+        return {}
+
+    monkeypatch.setattr(economy_live, "_get_fred_key", lambda: "test-key")
+    monkeypatch.setattr(economy_live, "_fetch_fred_latest", fake_fred)
+    monkeypatch.setattr(economy_live, "_fetch_imf_indicator", fake_imf)
+    data = asyncio.run(economy_live._build_economy_data())
+    assert data["USA"]["Interest Rate"] != "4.25%"
+
+
 def test_economy_partial_renders_target_range_and_benchmark_heading(client):
     (base.CACHE_DIR / "economy.json").write_text(json.dumps({
-        "countries": ["USA"],
-        "indicators": ["Interest Rate"],
-        "rows": [{"country": "USA", "Interest Rate": "4.00–4.25%"}],
+        "countries": ["USA", "Japan"],
+        "indicators": ["Interest Rate", "Inflation Rate"],
+        "rows": [
+            {"country": "USA", "Interest Rate": "4.00–4.25%", "Inflation Rate": "2.4%"},
+            {"country": "Japan", "Interest Rate": "0.50%", "Inflation Rate": "-3.5%"},
+        ],
     }))
     (base.CACHE_DIR / "fred_economy.json").write_text(json.dumps({
         "indicators": [],
@@ -175,9 +222,14 @@ def test_economy_partial_renders_target_range_and_benchmark_heading(client):
     assert "SONIA Overnight" in body
     # Range string 4.00–4.25% parses upper bound (>3%) -> amber tint, not green
     assert "rgba(251, 191, 36, 0.15)" in body
+    # Negative deflation "-3.5%" must preserve minus sign -> green tint (not +3.5 amber)
+    neg_idx = body.index("-3.5%")
+    neg_span = body[max(0, neg_idx - 160):neg_idx]
+    assert "rgba(34, 197, 94, 0.15)" in neg_span
+    assert "rgba(251, 191, 36, 0.15)" not in neg_span
 
 
-# ─── Polymarket JSON-encoded outcomePrices ───
+# ─── Polymarket JSON-encoded outcomePrices & multi-market leader selection ───
 
 def test_polymarket_parses_json_encoded_outcome_prices(client):
     raw = [
@@ -189,13 +241,15 @@ def test_polymarket_parses_json_encoded_outcome_prices(client):
             "markets": [{"outcomePrices": '["0.141", "0.859"]', "closed": False}],
         },
         {
-            "title": "Multi-market event with null first market",
-            "slug": "multi-null-first",
-            "volume": 250000,
-            "liquidity": 50000,
+            "title": "Republican Presidential Nominee 2028",
+            "slug": "gop-nominee-2028",
+            "volume": 2500000,
+            "liquidity": 500000,
             "markets": [
-                {"outcomePrices": None, "closed": True},
-                {"outcomePrices": '["0.625", "0.375"]', "closed": False},
+                {"groupItemTitle": "Candidate A", "outcomePrices": '["0.0075", "0.9925"]', "closed": False},
+                {"groupItemTitle": "Candidate B", "outcomePrices": '["0.2915", "0.7085"]', "closed": False},
+                {"groupItemTitle": "Candidate C", "outcomePrices": '["0.2095", "0.7905"]', "closed": False},
+                {"groupItemTitle": "Settled Option", "outcomePrices": '["1", "0"]', "closed": True},
             ],
         },
         {
@@ -210,13 +264,23 @@ def test_polymarket_parses_json_encoded_outcome_prices(client):
     parsed = polymarket.PolymarketSource()._parse_events(raw)
     items = parsed["items"]
     assert (items[0]["odds_yes"], items[0]["odds_no"]) == (14.1, 85.9)
-    assert (items[1]["odds_yes"], items[1]["odds_no"]) == (62.5, 37.5)
+    assert items[0]["top_outcomes"] == []
+
+    # Multi-market event selects highest-probability open outcome with labels, never raw index 0
+    assert items[1]["leading_outcome"] == "Candidate B"
+    assert (items[1]["odds_yes"], items[1]["odds_no"]) == (29.1, 70.9)
+    assert [o["label"] for o in items[1]["top_outcomes"]] == ["Candidate B", "Candidate C", "Candidate A"]
     assert (items[2]["odds_yes"], items[2]["odds_no"]) == (72.0, 28.0)
 
     (base.CACHE_DIR / "polymarket_events.json").write_text(json.dumps(parsed))
     body = client.get("/partials/polymarket").text
     assert "14.1%" in body and "85.9%" in body
-    assert "62.5%" in body and "37.5%" in body
+    assert "Candidate B" in body and "29.1%" in body
+    assert "Candidate C" in body and "20.9%" in body
+    # Multi-market card must not render bare YES/NO for Candidate A's 0.8%
+    gop_card = body[body.index("Republican Presidential Nominee 2028"):body.index("Legacy list outcomePrices")]
+    assert "YES" not in gop_card
+    assert "NO" not in gop_card
 
 
 # ─── News sorting and date display ───
@@ -242,6 +306,11 @@ def test_news_sorted_by_parsed_timestamp_and_displays_date(monkeypatch, client):
         <pubDate>Mon, 21 Dec 2026 18:30:00 GMT</pubDate>
         <source>Wire C</source>
       </item>
+      <item>
+        <title>Undated headline</title>
+        <link>https://example.com/undated</link>
+        <source>Wire D</source>
+      </item>
     </channel></rss>"""
 
     monkeypatch.setattr(news, "GOOGLE_NEWS_QUERIES", ["test"])
@@ -259,10 +328,14 @@ def test_news_sorted_by_parsed_timestamp_and_displays_date(monkeypatch, client):
         "Newest December headline",
         "Mid December headline",
         "Old September headline",
+        "Undated headline",
     ]
     assert items[0]["published_display"] == "21 Dec 2026, 18:30 UTC"
     # Keep raw RFC 2822 timestamp intact for downstream parsers
     assert items[0]["timestamp"] == "Mon, 21 Dec 2026 18:30:00 GMT"
+    # Missing pubDate must stay empty (never fabricated as now) and sort last
+    assert items[-1]["timestamp"] == ""
+    assert items[-1]["published_display"] == ""
 
     (base.CACHE_DIR / "news_alerts.json").write_text(json.dumps({"items": items}))
     body = client.get("/partials/news-feed").text
@@ -282,11 +355,12 @@ def test_fomc_schedule_has_at_least_two_upcoming_meetings():
     )
 
 
-# ─── Commodity research notes path (env + public-safe default) ───
+# ─── Commodity research notes path (dynamic env, ~/Vaults discovery & legacy aliases) ───
 
 def test_commodity_notes_dir_uses_env_and_generic_default(monkeypatch, tmp_path, client):
     monkeypatch.delenv("COMMODITY_NOTES_DIR", raising=False)
     monkeypatch.delenv("OBSIDIAN_VAULT_PATH", raising=False)
+    monkeypatch.delenv("OBSIDIAN_VAULT_NAME", raising=False)
 
     assert hasattr(config, "resolve_commodity_notes_dir")
     default_dir = config.resolve_commodity_notes_dir()
@@ -294,14 +368,41 @@ def test_commodity_notes_dir_uses_env_and_generic_default(monkeypatch, tmp_path,
     assert "Mobile Documents" not in str(default_dir)
     assert default_dir.is_relative_to(Path.home())
 
+    # Nested ~/Vaults/<vault>/Commodities discovery works without hardcoding a vault name
+    fake_home = tmp_path / "home"
+    nested = fake_home / "Vaults" / "my-notes" / "Commodities"
+    nested.mkdir(parents=True)
+    (nested / "GC=F — Gold.md").write_text("---\nticker: GC=F\n---\n## Thesis\nGold hedge\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    assert config.resolve_commodity_notes_dir() == nested
+
+    # Dynamic runtime env override reaches the route and populates the panel & Obsidian link
     custom = tmp_path / "custom-notes" / "Commodities"
+    custom.mkdir(parents=True)
+    (custom / "GC=F — Gold.md").write_text("---\nticker: GC=F\n---\n## Overview\nUNIQUE_GOLD_OVERVIEW\n", encoding="utf-8")
+    (custom / "ZN=F — Zinc.md").write_text("---\nticker: ZINC.L\n---\n## Overview\nUNIQUE_ZINC_OVERVIEW\n", encoding="utf-8")
+    (custom / "LBS=F — Lumber.md").write_text("---\nticker: LBR=F\n---\n## Overview\nUNIQUE_LUMBER_OVERVIEW\n", encoding="utf-8")
+    (custom / "HNRG — Coal (ETF).md").write_text("---\nticker: HNRG\n---\n## Overview\nUNIQUE_COAL_OVERVIEW\n", encoding="utf-8")
+
     monkeypatch.setenv("COMMODITY_NOTES_DIR", str(custom))
     assert config.resolve_commodity_notes_dir() == custom
 
-    # Commodity research partial derives the vault name from COMMODITY_NOTES_DIR (or OBSIDIAN_VAULT_NAME)
     resp = client.get("/partials/commodity-research?symbol=GC=F")
     assert resp.status_code == 200
-    assert "obsidian://open?vault=vault&" in resp.text
+    assert "UNIQUE_GOLD_OVERVIEW" in resp.text
+    assert "obsidian://open?vault=custom-notes&" in resp.text
+
+    # Renamed commodities still resolve their legacy alias notes and link to the real note file
+    for sym, expected_body, expected_uri_frag in [
+        ("ZINC.L", "UNIQUE_ZINC_OVERVIEW", "ZN%3DF"),
+        ("LBR=F", "UNIQUE_LUMBER_OVERVIEW", "LBS%3DF"),
+        ("HNRG", "UNIQUE_COAL_OVERVIEW", "Coal%20%28ETF%29"),
+    ]:
+        r = client.get(f"/partials/commodity-research?symbol={sym}")
+        assert r.status_code == 200
+        assert expected_body in r.text
+        assert "Research note not yet populated." not in r.text
+        assert expected_uri_frag in r.text
 
     monkeypatch.setenv("OBSIDIAN_VAULT_NAME", "CustomNotes")
     resp2 = client.get("/partials/commodity-research?symbol=GC=F")
@@ -351,6 +452,29 @@ def test_reused_fallback_cache_marks_stale_without_advancing_timestamp():
     assert kept_exc.get("_stale") is True
     assert "upstream timeout" in kept_exc.get("_stale_reason", "")
 
+    # Cold-cache error records success=False in telemetry
+    logged = []
+    import data_quality.collector as collector
+    orig_log = collector.log_event
+
+    def capture_log(source, success, elapsed_ms, has_data, error_msg):
+        logged.append((source, success, error_msg))
+        return orig_log(source, success, elapsed_ms, has_data, error_msg)
+
+    class ColdErrorSource(base.BaseSource):
+        cache_key = "cold_err_test"
+        refresh_interval = 60
+
+        async def fetch(self) -> dict:
+            return {"items": [], "error": "HTTP 429"}
+
+    collector.log_event = capture_log
+    try:
+        asyncio.run(ColdErrorSource().refresh())
+    finally:
+        collector.log_event = orig_log
+    assert logged and logged[-1][1] is False and logged[-1][2] == "HTTP 429"
+
 
 def test_source_health_partial_renders_reused_cache_as_stale(client):
     # Write a fresh-aged cache flagged as reused fallback (_stale=True)
@@ -392,15 +516,24 @@ def test_signals_uses_refreshed_history_and_labels_age(client):
     expected_date = str(dates[-1].date())
     assert f"As of {expected_date}" in body
     assert f"History as of {expected_date}" in body
-    assert "STALE" not in body
+    assert "stale" not in body.lower()
 
-    # Stale history (>7 days old) is explicitly marked stale
+    # Fresh BTC-USD + stale equity/macro must NOT mask stale strategies in the header,
+    # and fresh ^GSPC + stale ^VIX must NOT mask stale inputs inside multi-symbol strategies.
     stale_end = today_us() - timedelta(days=20)
     stale_dates = pd.bdate_range(end=stale_end, periods=400)
-    stale_frames = [
-        pd.DataFrame({"date": stale_dates, "symbol": sym, "close": [100.0 + 0.1 * j for j in range(len(stale_dates))]})
-        for sym in symbols
-    ]
-    HistoricalData.use(pd.concat(stale_frames, ignore_index=True))
-    stale_body = client.get("/partials/signals").text
-    assert "STALE" in stale_body
+    mixed_frames = []
+    for i, sym in enumerate(symbols):
+        sym_dates = dates if sym in ("BTC-USD", "^GSPC") else stale_dates
+        closes = [(100.0 + i * 10.0) * (1.0 + 0.0005 * idx) for idx in range(len(sym_dates))]
+        mixed_frames.append(pd.DataFrame({"date": sym_dates, "symbol": sym, "close": closes}))
+    HistoricalData.use(pd.concat(mixed_frames, ignore_index=True))
+    mixed_body = client.get("/partials/signals").text
+    stale_date_str = str(stale_dates[-1].date())
+    assert f"History as of {stale_date_str}" in mixed_body
+    assert "STALE" in mixed_body
+    # VIXTermStructure uses ^VIX (stale) + ^GSPC (fresh) -> its card must carry the stale date
+    vix_idx = mixed_body.index("VIXTermStructure")
+    vix_card = mixed_body[vix_idx:vix_idx + 900]
+    assert stale_date_str in vix_card
+    assert "stale" in vix_card.lower()

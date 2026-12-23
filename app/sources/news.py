@@ -2,7 +2,7 @@
 
 import re
 from datetime import datetime, timezone
-from email.utils import format_datetime, parsedate_to_datetime
+from email.utils import parsedate_to_datetime
 
 import httpx
 from bs4 import BeautifulSoup
@@ -96,7 +96,7 @@ class NewsSource(BaseSource):
                         raw_ts = (
                             pub_date_el.text.strip()
                             if pub_date_el and pub_date_el.text.strip()
-                            else format_datetime(datetime.now(timezone.utc))
+                            else ""
                         )
 
                         all_items.append({

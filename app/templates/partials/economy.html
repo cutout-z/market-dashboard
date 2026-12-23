@@ -22,8 +22,8 @@
                         {% if val and val != '—' %}
                         {% set numeric_val = val | replace('%', '') | replace('$', '') | replace('T', '') | float(default=none) %}
                         {% if 'Rate' in ind or 'Inflation' in ind or 'Unemployment' in ind %}
-                            {# Color by relative level (handle target ranges like "4.00–4.25%") #}
-                            {% set nv = val.split('–')[-1].split('-')[-1] | replace('%', '') | float(default=0) %}
+                            {# Color by relative level (handle en-dash target ranges like "4.00–4.25%" without breaking negative numbers like "-3.5%") #}
+                            {% set nv = val.split('–')[-1] | replace('%', '') | float(default=0) %}
                             <span class="inline-block px-2 py-1 rounded whitespace-nowrap"
                                   style="background: {% if nv > 5 %}rgba(239, 68, 68, 0.2){% elif nv > 3 %}rgba(251, 191, 36, 0.15){% else %}rgba(34, 197, 94, 0.15){% endif %};">
                                 {{ val }}

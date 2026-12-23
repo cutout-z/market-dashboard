@@ -195,6 +195,7 @@ async def _fetch_fred_single_value(
     key: str,
     series_id: str,
     max_age_days: int | None = None,
+    today: date | None = None,
 ) -> tuple[float | None, float | None, str | None]:
     """Fetch latest (value, prev_value, date) for one FRED series."""
     resp = await client.get(FRED_BASE, params={
@@ -211,12 +212,13 @@ async def _fetch_fred_single_value(
     value = None
     prev_value = None
     obs_date = None
+    ref_day = today or date.today()
     for o in obs:
         v = o.get("value", ".")
         if v != "." and value is None:
             obs_date = o.get("date")
             if max_age_days is not None and obs_date:
-                cutoff = date.today() - timedelta(days=max_age_days)
+                cutoff = ref_day - timedelta(days=max_age_days)
                 if date.fromisoformat(obs_date) < cutoff:
                     logger.debug("FRED %s stale (latest: %s), skipping", series_id, obs_date)
                     return None, None, None
@@ -232,13 +234,14 @@ async def _fetch_fred_series_list(
     key: str,
     series_list: list[dict],
     max_age_days: int | None = None,
+    today: date | None = None,
 ) -> list[dict]:
     """Shared helper to fetch a list of FRED series."""
     results = []
     for series in series_list:
         try:
             value, prev_value, obs_date = await _fetch_fred_single_value(
-                client, key, series["series_id"], max_age_days=max_age_days
+                client, key, series["series_id"], max_age_days=max_age_days, today=today
             )
             change = round(value - prev_value, 3) if value is not None and prev_value is not None else None
             entry = {
@@ -251,7 +254,7 @@ async def _fetch_fred_series_list(
             lower_sid = series.get("lower_series_id")
             if lower_sid and value is not None:
                 lower_val, _, _ = await _fetch_fred_single_value(
-                    client, key, lower_sid, max_age_days=max_age_days
+                    client, key, lower_sid, max_age_days=max_age_days, today=today
                 )
                 if lower_val is not None:
                     entry["lower_value"] = lower_val
@@ -260,6 +263,10 @@ async def _fetch_fred_series_list(
                         if lower_val != value
                         else f"{value:.2f}%"
                     )
+                else:
+                    # Target range requires both bounds; never report a single bound as the range
+                    entry["value"] = None
+                    entry["change"] = None
             results.append(entry)
         except Exception as e:
             logger.debug("FRED %s error: %s", series["series_id"], e)

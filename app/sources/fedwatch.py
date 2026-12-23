@@ -7,9 +7,9 @@ Uses FRED series:
 """
 
 import httpx
-from datetime import datetime
 
 from app.sources.base import BaseSource, logger
+from app.sources.earnings import today_us
 from app.sources.fred import _get_fred_key, FRED_BASE
 
 
@@ -48,8 +48,8 @@ class FedWatchSource(BaseSource):
             rates = await self._fetch_rates(client, key)
             dot_plot = await self._fetch_dot_plot_proxy(client, key)
 
-        # Find upcoming FOMC meetings
-        today = datetime.now().strftime("%Y-%m-%d")
+        # Find upcoming FOMC meetings using US Eastern date (statement releases at 2pm ET)
+        today = today_us().isoformat()
         upcoming = [d for d in FOMC_DATES if d >= today][:6]
 
         return {

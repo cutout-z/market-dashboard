@@ -257,10 +257,6 @@ async def _build_economy_data() -> dict:
         data["USA"]["Interest Rate"] = (
             f"{lo:.2f}–{hi:.2f}%" if lo != hi else _fmt_pct(hi, decimals=2)
         )
-    elif "us_rate_high" in us_rate_bounds:
-        data["USA"]["Interest Rate"] = _fmt_pct(us_rate_bounds["us_rate_high"], decimals=2)
-    elif "us_rate_low" in us_rate_bounds:
-        data["USA"]["Interest Rate"] = _fmt_pct(us_rate_bounds["us_rate_low"], decimals=2)
 
     # ── Merge IMF DataMapper results ──
     for imf_indicator, result in zip(imf_indicator_list, imf_results):

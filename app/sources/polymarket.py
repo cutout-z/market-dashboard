@@ -128,14 +128,37 @@ class PolymarketSource(BaseSource):
             markets = event.get("markets", [])
             odds_yes = None
             odds_no = None
+            leading_outcome = None
+            top_outcomes: list[dict] = []
+
             if markets:
-                # Prefer an open/active market with valid outcomePrices; fall back to any market.
-                ordered = [m for m in markets if not m.get("closed")] + [m for m in markets if m.get("closed")]
-                for m in ordered:
+                open_markets = [m for m in markets if not m.get("closed")]
+                pool = open_markets if open_markets else list(markets)
+                scored: list[tuple[float, float | None, dict]] = []
+                for m in pool:
                     y, n = self._extract_outcome_prices(m.get("outcomePrices"))
                     if y is not None:
-                        odds_yes, odds_no = y, n
-                        break
+                        scored.append((y, n, m))
+
+                if not scored and open_markets and len(open_markets) < len(markets):
+                    for m in markets:
+                        if m.get("closed"):
+                            y, n = self._extract_outcome_prices(m.get("outcomePrices"))
+                            if y is not None:
+                                scored.append((y, n, m))
+
+                if scored:
+                    if len(markets) > 1:
+                        scored.sort(key=lambda t: t[0], reverse=True)
+                        for y, _n, m in scored[:3]:
+                            label = (m.get("groupItemTitle") or m.get("question") or "").strip()
+                            if label:
+                                top_outcomes.append({"label": label, "odds": y})
+                        odds_yes, odds_no = scored[0][0], scored[0][1]
+                        if top_outcomes:
+                            leading_outcome = top_outcomes[0]["label"]
+                    else:
+                        odds_yes, odds_no = scored[0][0], scored[0][1]
 
             items.append({
                 "title": event.get("title", "Unknown"),
@@ -144,6 +167,8 @@ class PolymarketSource(BaseSource):
                 "liquidity": event.get("liquidity", 0),
                 "odds_yes": odds_yes,
                 "odds_no": odds_no,
+                "leading_outcome": leading_outcome,
+                "top_outcomes": top_outcomes,
                 "num_markets": len(markets),
                 "end_date": event.get("endDate"),
             })

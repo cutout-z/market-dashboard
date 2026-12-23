@@ -107,8 +107,13 @@ class BaseSource(ABC):
                 else:
                     # No existing good cache, save what we got
                     self.save_cache(data)
-                    logger.warning("Refreshed %s with empty data (no prior cache)", self.cache_key)
-                    success = True
+                    if data.get("error"):
+                        error_msg = str(data["error"])
+                        logger.warning("Refreshed %s with error (no prior cache): %s", self.cache_key, error_msg)
+                        success = False
+                    else:
+                        logger.warning("Refreshed %s with empty data (no prior cache)", self.cache_key)
+                        success = True
             return data
         except Exception as e:
             error_msg = str(e)

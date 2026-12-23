@@ -355,7 +355,8 @@ COMMODITIES = {
             {"symbol": "RB=F",  "name": "RBOB Gasoline",  "benchmark": "NYMEX",
              "drivers": "Crude oil correlation, driving season demand, refinery utilisation"},
             {"symbol": "HNRG",  "name": "Coal (Hallador)", "benchmark": "Hallador Energy (Stock)",
-             "drivers": "Asian power demand, gas prices, renewables displacement"},
+             "drivers": "Asian power demand, gas prices, renewables displacement",
+             "note_aliases": ["HNRG — Coal (ETF)"]},
             {"symbol": "URA",   "name": "Uranium (ETF)",  "benchmark": "Global X Uranium",
              "drivers": "Nuclear policy cycles, long-term contracting, reactor restarts"},
         ],
@@ -439,7 +440,8 @@ COMMODITIES = {
             {"symbol": "NICK.L", "name": "Nickel (ETC)",   "benchmark": "WisdomTree Nickel",
              "drivers": "EV batteries, stainless steel, Indonesia supply dominance"},
             {"symbol": "ZINC.L", "name": "Zinc (ETC)",    "benchmark": "WisdomTree Zinc",
-             "drivers": "Galvanising demand, construction cycles"},
+             "drivers": "Galvanising demand, construction cycles",
+             "note_aliases": ["ZN=F — Zinc"]},
         ],
     },
     "Precious Metals": {
@@ -473,7 +475,8 @@ COMMODITIES = {
         "market_lens": "US housing starts, infrastructure spend, logistics costs, contract vs spot pricing.",
         "items": [
             {"symbol": "LBR=F", "name": "Lumber",         "benchmark": "CME",
-             "drivers": "US housing starts, Canadian supply, tariffs"},
+             "drivers": "US housing starts, Canadian supply, tariffs",
+             "note_aliases": ["LBS=F — Lumber"]},
         ],
     },
 }
@@ -485,8 +488,25 @@ def resolve_commodity_notes_dir() -> Path:
     if env_dir:
         return Path(env_dir).expanduser()
     env_vault = os.environ.get("OBSIDIAN_VAULT_PATH")
-    vault_path = Path(env_vault).expanduser() if env_vault else Path.home() / "Vaults"
-    return vault_path / "Commodities"
+    if env_vault:
+        return Path(env_vault).expanduser() / "Commodities"
+
+    vaults_root = Path.home() / "Vaults"
+    direct = vaults_root / "Commodities"
+    if direct.is_dir():
+        return direct
+    if vaults_root.is_dir():
+        candidates = [
+            child / "Commodities"
+            for child in sorted(vaults_root.iterdir())
+            if child.is_dir() and (child / "Commodities").is_dir()
+        ]
+        for cand in candidates:
+            if any(cand.glob("*.md")):
+                return cand
+        if candidates:
+            return candidates[0]
+    return direct
 
 
 OBSIDIAN_VAULT_PATH = (
@@ -496,13 +516,14 @@ OBSIDIAN_VAULT_PATH = (
 )
 COMMODITY_NOTES_DIR = resolve_commodity_notes_dir()
 
-# Flat lookup: symbol → {name, category, benchmark, drivers}
+# Flat lookup: symbol → {name, category, benchmark, drivers, note_aliases}
 COMMODITY_LOOKUP: dict[str, dict] = {
     item["symbol"]: {
         "name": item["name"],
         "category": cat,
         "benchmark": item["benchmark"],
         "drivers": item.get("drivers", ""),
+        "note_aliases": tuple(item.get("note_aliases", ())),
     }
     for cat, sector_data in COMMODITIES.items()
     for item in sector_data["items"]
@@ -549,15 +570,27 @@ COMMODITY_FORWARD_MAP: dict[str, tuple[str, str]] = {
 }
 
 _FORWARD_MONTH_CODES = "FGHJKMNQUVXZ"  # Jan=F, Feb=G, Mar=H, Apr=J, May=K, Jun=M, Jul=N, Aug=Q, Sep=U, Oct=V, Nov=X, Dec=Z
+_RESTRICTED_CONTRACT_MONTHS: dict[str, tuple[int, ...]] = {
+    # CME Lumber (LBR) lists odd delivery months only (Jan, Mar, May, Jul, Sep, Nov)
+    "LBR": (1, 3, 5, 7, 9, 11),
+}
 
 
-def get_forward_symbol(prefix: str, exchange: str, months: int = 12) -> str:
+def get_forward_symbol(prefix: str, exchange: str, months: int = 12, now=None) -> str:
     """Generate Yahoo Finance deferred contract symbol approximately `months` ahead."""
     from datetime import datetime
-    now = datetime.now()
-    total_months = now.month - 1 + months
-    year = now.year + total_months // 12
+    ref = now or datetime.now()
+    total_months = ref.month - 1 + months
+    year = ref.year + total_months // 12
     month = total_months % 12 + 1
+    allowed = _RESTRICTED_CONTRACT_MONTHS.get(prefix)
+    if allowed and month not in allowed:
+        next_months = [m for m in allowed if m >= month]
+        if next_months:
+            month = next_months[0]
+        else:
+            month = allowed[0]
+            year += 1
     return f"{prefix}{_FORWARD_MONTH_CODES[month - 1]}{str(year)[-2:]}.{exchange}"
 
 # ─── Mag 7 + AI Heavyweights ───

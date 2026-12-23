@@ -26,7 +26,7 @@ from app.sources.movers import MoversSource
 from app.sources.fred import FredYieldSource, FredEconomySource
 from app.sources.options import OptionsSkewSource
 from app.sources.commodities import CommoditiesSource
-from app.config import COMMODITY_LOOKUP, COMMODITY_NOTES_DIR
+from app.config import COMMODITY_LOOKUP, resolve_commodity_notes_dir
 from app.sources.intl_bonds import IntlBondsSource
 from app.sources.mag7 import Mag7Source
 from app.sources.price_history import PriceHistorySource, STALE_DAYS
@@ -399,15 +399,38 @@ async def partial_cot(request: Request):
 
 
 
-# ─── Commodity Research Panel ───
-def _read_commodity_note(symbol: str) -> str | None:
-    """Read the Obsidian research note for a commodity symbol."""
+# Optional test/runtime override; when None, resolve dynamically from env / ~/Vaults.
+COMMODITY_NOTES_DIR: Path | None = None
+
+
+def _get_commodity_notes_dir() -> Path:
+    """Resolve the active commodity notes directory dynamically at request time."""
+    if os.environ.get("COMMODITY_NOTES_DIR") or os.environ.get("OBSIDIAN_VAULT_PATH"):
+        return resolve_commodity_notes_dir()
+    if COMMODITY_NOTES_DIR is not None:
+        return COMMODITY_NOTES_DIR
+    return resolve_commodity_notes_dir()
+
+
+def _find_commodity_note(symbol: str, notes_dir: Path | None = None) -> tuple[Path | None, str]:
+    """Locate the Obsidian note for `symbol`, falling back to legacy note_aliases."""
     meta = COMMODITY_LOOKUP.get(symbol)
     if not meta:
-        return None
-    fname = f"{symbol} \u2014 {meta['name']}.md"
-    path = COMMODITY_NOTES_DIR / fname
-    return path.read_text(encoding="utf-8") if path.exists() else None
+        return None, ""
+    base_dir = notes_dir or _get_commodity_notes_dir()
+    primary_stem = f"{symbol} \u2014 {meta['name']}"
+    for stem in (primary_stem, *meta.get("note_aliases", ())):
+        candidate = base_dir / f"{stem}.md"
+        if candidate.exists():
+            return candidate, stem
+    return None, primary_stem
+
+
+# ─── Commodity Research Panel ───
+def _read_commodity_note(symbol: str, notes_dir: Path | None = None) -> str | None:
+    """Read the Obsidian research note for a commodity symbol."""
+    path, _ = _find_commodity_note(symbol, notes_dir=notes_dir)
+    return path.read_text(encoding="utf-8") if path is not None else None
 
 
 def _parse_quick_ref(md: str | None, symbol: str) -> dict:
@@ -442,14 +465,14 @@ def _parse_quick_ref(md: str | None, symbol: str) -> dict:
 
 @router.get("/commodity-research", response_class=HTMLResponse)
 async def partial_commodity_research(request: Request, symbol: str = Query(...)):
-    note = _read_commodity_note(symbol)
+    notes_dir = _get_commodity_notes_dir()
+    note_path, resolved_stem = _find_commodity_note(symbol, notes_dir=notes_dir)
+    note = note_path.read_text(encoding="utf-8") if note_path is not None else None
     data = _parse_quick_ref(note, symbol)
-    meta = COMMODITY_LOOKUP.get(symbol, {})
-    name_enc = urllib.parse.quote(meta.get("name", ""), safe="")
-    sym_enc = urllib.parse.quote(symbol, safe="")
-    vault_name = os.environ.get("OBSIDIAN_VAULT_NAME") or COMMODITY_NOTES_DIR.parent.name
+    file_enc = urllib.parse.quote(resolved_stem, safe="")
+    vault_name = os.environ.get("OBSIDIAN_VAULT_NAME") or notes_dir.parent.name
     vault_enc = urllib.parse.quote(vault_name, safe="")
-    obsidian_uri = f"obsidian://open?vault={vault_enc}&file=Commodities%2F{sym_enc}%20%E2%80%94%20{name_enc}"
+    obsidian_uri = f"obsidian://open?vault={vault_enc}&file=Commodities%2F{file_enc}"
     return templates.TemplateResponse(request, "partials/commodity_research.html", {
         "symbol": symbol,
         "data": data,
@@ -649,15 +672,34 @@ async def partial_signals(request: Request):
 
     window_start = "2000-01-01"
     ref_day = today_us()
+    strategies = {name: StratClass() for name, StratClass in strategy_registry.items()}
+    all_needed = sorted({
+        sym
+        for strategy in strategies.values()
+        for sym in (*strategy.required_symbols(), strategy.target_symbol)
+    })
+    all_prices = _load_signal_prices(all_needed, start=window_start) if all_needed else {}
+
     signal_states = []
     valid_dates: list[str] = []
-    for name, StratClass in strategy_registry.items():
-        strategy = StratClass()
-        needed = list(set(strategy.required_symbols() + [strategy.target_symbol]))
-        prices = _load_signal_prices(needed, start=window_start)
+    for name, strategy in strategies.items():
+        needed = list(dict.fromkeys([*strategy.required_symbols(), strategy.target_symbol]))
+        prices = {sym: all_prices[sym] for sym in needed if sym in all_prices}
         sigs = strategy.generate_signals(prices)
         last_val = int(sigs.iloc[-1]) if len(sigs) > 0 else 0
-        last_date = str(sigs.index[-1].date()) if len(sigs) > 0 else "—"
+        # Use the stalest actual input symbol date (not a forward-filled target index)
+        input_dates = [
+            prices[sym].index[-1].date()
+            for sym in needed
+            if sym in prices and len(prices[sym]) > 0
+        ]
+        if len(sigs) > 0 and input_dates:
+            effective_date = min(min(input_dates), sigs.index[-1].date())
+            last_date = effective_date.isoformat()
+        elif len(sigs) > 0:
+            last_date = str(sigs.index[-1].date())
+        else:
+            last_date = "—"
         age_days, age_label, is_stale = _format_signal_age(last_date, ref_day)
         if age_days is not None:
             valid_dates.append(last_date)
@@ -673,7 +715,8 @@ async def partial_signals(request: Request):
             "params": strategy.params,
         })
 
-    as_of_date = max(valid_dates) if valid_dates else None
+    # Use the stalest strategy date in the header so 24/7 crypto bars cannot mask stale equity/macro series
+    as_of_date = min(valid_dates) if valid_dates else None
     as_of_age_days, as_of_age_label, as_of_stale = _format_signal_age(as_of_date or "", ref_day)
 
     leaderboard = findings.best_by_strategy()
