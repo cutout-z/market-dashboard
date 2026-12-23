@@ -100,6 +100,24 @@ class PolymarketSource(BaseSource):
             logger.warning("Polymarket curl fallback error: %s", e)
             return {"items": [], "error": str(e)}
 
+    def _extract_outcome_prices(self, raw_prices) -> tuple[float | None, float | None]:
+        """Parse outcomePrices which Polymarket returns as a JSON-encoded list string or list."""
+        parsed = raw_prices
+        if isinstance(raw_prices, str):
+            try:
+                parsed = json.loads(raw_prices)
+            except (json.JSONDecodeError, TypeError):
+                parsed = raw_prices
+
+        if isinstance(parsed, list):
+            if len(parsed) >= 2:
+                return self._to_pct(parsed[0]), self._to_pct(parsed[1])
+            if len(parsed) == 1:
+                return self._to_pct(parsed[0]), None
+            return None, None
+
+        return self._to_pct(parsed), None
+
     def _parse_events(self, raw: dict | list) -> dict:
         events = raw if isinstance(raw, list) else raw.get("events", raw.get("data", []))
         if not isinstance(events, list):
@@ -110,26 +128,55 @@ class PolymarketSource(BaseSource):
             markets = event.get("markets", [])
             odds_yes = None
             odds_no = None
+            leading_outcome = None
+            top_outcomes: list[dict] = []
+            active_count = len(markets)
+
             if markets:
-                m = markets[0]
-                odds_yes = m.get("outcomePrices", [None, None])
-                if isinstance(odds_yes, list) and len(odds_yes) >= 2:
-                    odds_no = odds_yes[1]
-                    odds_yes = odds_yes[0]
-                elif isinstance(odds_yes, str):
-                    try:
-                        odds_yes = float(odds_yes)
-                    except (ValueError, TypeError):
-                        odds_yes = None
+                live_markets = [
+                    m for m in markets
+                    if not m.get("closed")
+                    and not m.get("archived")
+                    and m.get("active") is not False
+                ]
+                pool = live_markets if live_markets else list(markets)
+                scored: list[tuple[float, float | None, dict]] = []
+                for m in pool:
+                    y, n = self._extract_outcome_prices(m.get("outcomePrices"))
+                    if y is not None:
+                        scored.append((y, n, m))
+
+                if not scored and live_markets and len(live_markets) < len(markets):
+                    for m in markets:
+                        if m not in live_markets:
+                            y, n = self._extract_outcome_prices(m.get("outcomePrices"))
+                            if y is not None:
+                                scored.append((y, n, m))
+
+                if scored:
+                    active_count = len(scored)
+                    if len(markets) > 1:
+                        scored.sort(key=lambda t: t[0], reverse=True)
+                        for y, _n, m in scored[:3]:
+                            label = (m.get("groupItemTitle") or m.get("question") or "").strip()
+                            if label:
+                                top_outcomes.append({"label": label, "odds": y})
+                        odds_yes, odds_no = scored[0][0], scored[0][1]
+                        if top_outcomes:
+                            leading_outcome = top_outcomes[0]["label"]
+                    else:
+                        odds_yes, odds_no = scored[0][0], scored[0][1]
 
             items.append({
                 "title": event.get("title", "Unknown"),
                 "slug": event.get("slug", ""),
                 "volume": event.get("volume", 0),
                 "liquidity": event.get("liquidity", 0),
-                "odds_yes": self._to_pct(odds_yes),
-                "odds_no": self._to_pct(odds_no),
-                "num_markets": len(markets),
+                "odds_yes": odds_yes,
+                "odds_no": odds_no,
+                "leading_outcome": leading_outcome,
+                "top_outcomes": top_outcomes,
+                "num_markets": active_count,
                 "end_date": event.get("endDate"),
             })
 

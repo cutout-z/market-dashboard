@@ -137,7 +137,10 @@
 
         <!-- Footer -->
         <div class="px-4 py-3 border-t border-gray-800 text-[10px] text-gray-600">
-            <a href="/api/sources" class="hover:text-gray-400">Source Health</a>
+            <a href="/health"
+               class="hover:text-gray-400 {% if request.url.path == '/health' %}text-blue-400 font-semibold{% endif %}">
+                Source Health
+            </a>
         </div>
     </nav>
 

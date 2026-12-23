@@ -48,6 +48,9 @@ def _tmp_data(monkeypatch, tmp_path):
     monkeypatch.setattr(historical.HistoricalData, "_df", None, raising=False)
     vault = tmp_path / "vault" / "Commodities"
     vault.mkdir(parents=True)
+    monkeypatch.delenv("COMMODITY_NOTES_DIR", raising=False)
+    monkeypatch.delenv("OBSIDIAN_VAULT_PATH", raising=False)
+    monkeypatch.delenv("OBSIDIAN_VAULT_NAME", raising=False)
     monkeypatch.setattr(partials, "COMMODITY_NOTES_DIR", vault)
     monkeypatch.setattr(collector, "EVENTS_PATH", tmp_path / "events.jsonl")
     monkeypatch.setattr(dq_findings, "FINDINGS_PATH", tmp_path / "dq_findings.jsonl")

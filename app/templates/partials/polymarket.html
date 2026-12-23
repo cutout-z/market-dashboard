@@ -11,6 +11,30 @@
     {% for item in items %}
     <div class="p-2.5 rounded-md bg-gray-900/50 border border-gray-800/50 hover:border-gray-700 transition-colors">
         <div class="text-xs text-gray-200 font-medium mb-1.5 leading-snug">{{ item.title }}</div>
+        {% if item.top_outcomes %}
+        <div class="space-y-1 mb-1.5">
+            {% for outcome in item.top_outcomes %}
+            <div class="flex items-center justify-between gap-2 text-xs">
+                <span class="text-[11px] text-gray-400 truncate">{{ outcome.label }}</span>
+                <span class="font-mono font-medium shrink-0
+                    {% if loop.first and outcome.odds > 50 %}text-gain{% elif loop.first %}text-gray-200{% else %}text-gray-400{% endif %}">
+                    {{ outcome.odds }}%
+                </span>
+            </div>
+            {% endfor %}
+        </div>
+        <div class="flex items-center justify-between">
+            <span class="text-[10px] text-gray-500">{{ item.num_markets }} active {{ "outcome" if item.num_markets == 1 else "outcomes" }}</span>
+            {% if item.volume %}
+            <div class="text-[10px] text-gray-600">${{ "{:,.0f}".format(item.volume) }} vol</div>
+            {% endif %}
+        </div>
+        {% if item.odds_yes is not none %}
+        <div class="mt-1.5 h-1 rounded-full bg-gray-800 overflow-hidden">
+            <div class="h-full rounded-full bg-blue-500/60" style="width: {{ item.odds_yes }}%"></div>
+        </div>
+        {% endif %}
+        {% else %}
         <div class="flex items-center justify-between">
             <div class="flex items-center gap-3">
                 {% if item.odds_yes is not none %}
@@ -37,6 +61,7 @@
         <div class="mt-1.5 h-1 rounded-full bg-gray-800 overflow-hidden">
             <div class="h-full rounded-full bg-blue-500/60" style="width: {{ item.odds_yes }}%"></div>
         </div>
+        {% endif %}
         {% endif %}
     </div>
     {% endfor %}

@@ -35,8 +35,21 @@ class BaseSource(ABC):
             return None
 
     def save_cache(self, data: dict):
+        data.pop("_stale", None)
+        data.pop("_stale_reason", None)
         data["_cached_at"] = time.time()
         self.cache_path.write_text(json.dumps(data, default=str))
+
+    def mark_cache_stale(self, cached: dict, reason: str) -> dict:
+        """Mark a reused fallback cache entry stale without advancing _cached_at."""
+        updated = dict(cached)
+        updated["_stale"] = True
+        updated["_stale_reason"] = reason
+        try:
+            self.cache_path.write_text(json.dumps(updated, default=str))
+        except OSError:
+            pass
+        return updated
 
     def cache_age(self) -> float | None:
         cached = self.get_cached()
@@ -84,19 +97,31 @@ class BaseSource(ABC):
             else:
                 cached = self.get_cached()
                 if cached and self._has_real_data(cached):
-                    logger.warning("Skipping cache write for %s — fetch returned empty, keeping existing cache", self.cache_key)
-                    success = True
-                    return cached
+                    reason = str(data.get("error") or "fetch returned empty")
+                    error_msg = reason
+                    logger.warning(
+                        "Skipping cache write for %s — %s, keeping existing cache as stale",
+                        self.cache_key, reason,
+                    )
+                    return self.mark_cache_stale(cached, reason)
                 else:
                     # No existing good cache, save what we got
                     self.save_cache(data)
-                    logger.warning("Refreshed %s with empty data (no prior cache)", self.cache_key)
-                    success = True
+                    if data.get("error"):
+                        error_msg = str(data["error"])
+                        logger.warning("Refreshed %s with error (no prior cache): %s", self.cache_key, error_msg)
+                        success = False
+                    else:
+                        logger.warning("Refreshed %s with empty data (no prior cache)", self.cache_key)
+                        success = True
             return data
         except Exception as e:
             error_msg = str(e)
             logger.warning("Failed to refresh %s: %s", self.cache_key, e)
-            return self.get_cached() or {"error": str(e), "items": []}
+            cached = self.get_cached()
+            if cached and self._has_real_data(cached):
+                return self.mark_cache_stale(cached, error_msg)
+            return cached or {"error": error_msg, "items": []}
         finally:
             elapsed_ms = (time.time() - t0) * 1000
             try:

@@ -7,9 +7,9 @@ Uses FRED series:
 """
 
 import httpx
-from datetime import datetime
 
 from app.sources.base import BaseSource, logger
+from app.sources.earnings import today_us
 from app.sources.fred import _get_fred_key, FRED_BASE
 
 
@@ -21,13 +21,18 @@ FED_RATE_SERIES = [
     {"series_id": "IORB",       "name": "Interest on Reserves", "desc": "Interest Rate on Reserve Balances"},
 ]
 
-# FOMC meeting dates for 2025-2026 (scheduled)
-FOMC_DATES_2025_2026 = [
+# Official FOMC meeting end dates (statement release day), per federalreserve.gov
+FOMC_DATES = [
     "2025-01-29", "2025-03-19", "2025-05-07", "2025-06-18",
     "2025-07-30", "2025-09-17", "2025-10-29", "2025-12-17",
     "2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17",
-    "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-16",
+    "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-09",
+    "2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09",
+    "2027-07-28", "2027-09-15", "2027-10-27", "2027-11-17",
+    "2028-01-26",
 ]
+# Backwards-compatible alias
+FOMC_DATES_2025_2026 = FOMC_DATES
 
 
 class FedWatchSource(BaseSource):
@@ -43,9 +48,9 @@ class FedWatchSource(BaseSource):
             rates = await self._fetch_rates(client, key)
             dot_plot = await self._fetch_dot_plot_proxy(client, key)
 
-        # Find upcoming FOMC meetings
-        today = datetime.now().strftime("%Y-%m-%d")
-        upcoming = [d for d in FOMC_DATES_2025_2026 if d >= today][:6]
+        # Find upcoming FOMC meetings using US Eastern date (statement releases at 2pm ET)
+        today = today_us().isoformat()
+        upcoming = [d for d in FOMC_DATES if d >= today][:6]
 
         return {
             "current_rates": rates,

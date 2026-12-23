@@ -1,5 +1,6 @@
 """Market Dashboard configuration — all ticker definitions, categories, refresh intervals."""
 
+import os
 from pathlib import Path
 
 PORT = 8060
@@ -298,16 +299,18 @@ MOVERS_EXCHANGES = {
     "Japan":     {"name": "Japan",         "exchange": "JPX", "currency": "¥"},
 }
 
-# ─── Central Bank Policy Rates (FRED) ───
+# ─── Policy & Short-Term Benchmark Rates (FRED) ───
+# Official policy rates (USA target range, Euro Area deposit facility) plus
+# short-term money-market/interbank proxies where FRED has no current policy series.
+# China's INTDSRCNM193N stopped updating in 2025-06 and is omitted.
 CENTRAL_BANK_RATES = [
-    {"series_id": "FEDFUNDS",  "name": "Fed Funds Rate",    "country": "USA",       "bank": "Federal Reserve"},
-    {"series_id": "ECBDFR",    "name": "ECB Deposit Rate",  "country": "Euro Area", "bank": "ECB"},
-    {"series_id": "IUDSOIA",   "name": "BoE Bank Rate",     "country": "UK",        "bank": "Bank of England"},
-    {"series_id": "IR3TIB01JPM156N", "name": "Interbank Rate", "country": "Japan",  "bank": "Bank of Japan"},
-    {"series_id": "IRSTCI01AUM156N", "name": "Policy Rate",    "country": "Australia", "bank": "RBA"},
-    {"series_id": "IR3TIB01CAM156N", "name": "Policy Rate",    "country": "Canada",  "bank": "Bank of Canada"},
-    {"series_id": "INTDSRCNM193N",   "name": "Lending Rate",   "country": "China",   "bank": "PBoC"},
-    {"series_id": "IRSTCI01INM156N", "name": "Policy Rate",    "country": "India",   "bank": "RBI"},
+    {"series_id": "DFEDTARU", "lower_series_id": "DFEDTARL", "name": "Fed Funds Target Range", "country": "USA", "bank": "Federal Reserve"},
+    {"series_id": "ECBDFR",   "name": "ECB Deposit Facility",   "country": "Euro Area", "bank": "ECB"},
+    {"series_id": "IUDSOIA",  "name": "SONIA Overnight",        "country": "UK",        "bank": "UK Money Market"},
+    {"series_id": "IR3TIB01JPM156N", "name": "3M Interbank Rate",      "country": "Japan",     "bank": "OECD Interbank"},
+    {"series_id": "IRSTCI01AUM156N", "name": "Call Money / Interbank", "country": "Australia", "bank": "OECD Interbank"},
+    {"series_id": "IR3TIB01CAM156N", "name": "3M Interbank Rate",      "country": "Canada",    "bank": "OECD Interbank"},
+    {"series_id": "IRSTCI01INM156N", "name": "Call Money / Interbank", "country": "India",     "bank": "OECD Interbank"},
 ]
 
 # ─── VIX Term Structure ───
@@ -351,8 +354,9 @@ COMMODITIES = {
              "drivers": "Crude oil correlation, winter demand, refinery margins"},
             {"symbol": "RB=F",  "name": "RBOB Gasoline",  "benchmark": "NYMEX",
              "drivers": "Crude oil correlation, driving season demand, refinery utilisation"},
-            {"symbol": "HNRG",  "name": "Coal (ETF)",     "benchmark": "SPI Energy Coal",
-             "drivers": "Asian power demand, gas prices, renewables displacement"},
+            {"symbol": "HNRG",  "name": "Coal (Hallador)", "benchmark": "Hallador Energy (Stock)",
+             "drivers": "Asian power demand, gas prices, renewables displacement",
+             "note_aliases": ["HNRG — Coal (ETF)"]},
             {"symbol": "URA",   "name": "Uranium (ETF)",  "benchmark": "Global X Uranium",
              "drivers": "Nuclear policy cycles, long-term contracting, reactor restarts"},
         ],
@@ -420,7 +424,8 @@ COMMODITIES = {
         "market_lens": "Construction cycles, infrastructure spend, Chinese demand, iron ore → steel margins.",
         "items": [
             {"symbol": "PICK",  "name": "Iron Ore / Mining (ETF)", "benchmark": "iShares Metals & Mining",
-             "drivers": "Chinese steel production, property sector health"},
+             "drivers": "Chinese steel production, property sector health",
+             "note_aliases": ["PICK — Iron Ore Mining (ETF)"]},
             {"symbol": "SLX",   "name": "Steel (ETF)",    "benchmark": "VanEck Steel",
              "drivers": "Construction activity, infrastructure spend, trade tariffs"},
         ],
@@ -435,8 +440,9 @@ COMMODITIES = {
              "drivers": "Energy costs (smelting), China production quotas"},
             {"symbol": "NICK.L", "name": "Nickel (ETC)",   "benchmark": "WisdomTree Nickel",
              "drivers": "EV batteries, stainless steel, Indonesia supply dominance"},
-            {"symbol": "ZN=F",   "name": "Zinc",          "benchmark": "COMEX",
-             "drivers": "Galvanising demand, construction cycles"},
+            {"symbol": "ZINC.L", "name": "Zinc (ETC)",    "benchmark": "WisdomTree Zinc",
+             "drivers": "Galvanising demand, construction cycles",
+             "note_aliases": ["ZN=F — Zinc"]},
         ],
     },
     "Precious Metals": {
@@ -469,23 +475,56 @@ COMMODITIES = {
         "description": "High tonnage construction and manufacturing inputs",
         "market_lens": "US housing starts, infrastructure spend, logistics costs, contract vs spot pricing.",
         "items": [
-            {"symbol": "LBS=F", "name": "Lumber",         "benchmark": "CME",
-             "drivers": "US housing starts, Canadian supply, tariffs"},
+            {"symbol": "LBR=F", "name": "Lumber",         "benchmark": "CME",
+             "drivers": "US housing starts, Canadian supply, tariffs",
+             "note_aliases": ["LBS=F — Lumber"]},
         ],
     },
 }
 
 # ─── Commodity Research Notes ───
-OBSIDIAN_VAULT_PATH = Path.home() / "Library/Mobile Documents/iCloud~md~obsidian/Documents/ZC_Mac_Vault"
-COMMODITY_NOTES_DIR = OBSIDIAN_VAULT_PATH / "Commodities"
+def resolve_commodity_notes_dir() -> Path:
+    """Resolve commodity research notes directory from env or a ~/Vaults fallback."""
+    env_dir = os.environ.get("COMMODITY_NOTES_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser()
+    env_vault = os.environ.get("OBSIDIAN_VAULT_PATH")
+    if env_vault:
+        return Path(env_vault).expanduser() / "Commodities"
 
-# Flat lookup: symbol → {name, category, benchmark, drivers}
+    vaults_root = Path.home() / "Vaults"
+    direct = vaults_root / "Commodities"
+    if direct.is_dir():
+        return direct
+    if vaults_root.is_dir():
+        candidates = [
+            child / "Commodities"
+            for child in sorted(vaults_root.iterdir())
+            if child.is_dir() and (child / "Commodities").is_dir()
+        ]
+        for cand in candidates:
+            if any(cand.glob("*.md")):
+                return cand
+        if candidates:
+            return candidates[0]
+    return direct
+
+
+OBSIDIAN_VAULT_PATH = (
+    Path(os.environ["OBSIDIAN_VAULT_PATH"]).expanduser()
+    if os.environ.get("OBSIDIAN_VAULT_PATH")
+    else Path.home() / "Vaults"
+)
+COMMODITY_NOTES_DIR = resolve_commodity_notes_dir()
+
+# Flat lookup: symbol → {name, category, benchmark, drivers, note_aliases}
 COMMODITY_LOOKUP: dict[str, dict] = {
     item["symbol"]: {
         "name": item["name"],
         "category": cat,
         "benchmark": item["benchmark"],
         "drivers": item.get("drivers", ""),
+        "note_aliases": tuple(item.get("note_aliases", ())),
     }
     for cat, sector_data in COMMODITIES.items()
     for item in sector_data["items"]
@@ -494,7 +533,7 @@ COMMODITY_LOOKUP: dict[str, dict] = {
 # ─── Commodity Forward Contracts ───
 # Maps front-month =F symbol → (ticker_prefix, exchange_suffix) for Yahoo Finance
 # deferred contract naming: {prefix}{month_code}{YY}.{exchange}
-# ETFs (HNRG, URA, LIT, REMX, NICK.L, PICK, SLX) and TTF=F are excluded (no forward data)
+# ETFs/ETCs/equities (HNRG, URA, LIT, REMX, NICK.L, ZINC.L, PICK, SLX) and TTF=F are excluded (no forward data)
 COMMODITY_FORWARD_MAP: dict[str, tuple[str, str]] = {
     # Energy (NYMEX)
     "CL=F":  ("CL",  "NYM"),
@@ -528,19 +567,31 @@ COMMODITY_FORWARD_MAP: dict[str, tuple[str, str]] = {
     "GF=F":  ("GF",  "CME"),
     "HE=F":  ("HE",  "CME"),
     # Construction (CME)
-    "LBS=F": ("LBS", "CME"),
+    "LBR=F": ("LBR", "CME"),
 }
 
 _FORWARD_MONTH_CODES = "FGHJKMNQUVXZ"  # Jan=F, Feb=G, Mar=H, Apr=J, May=K, Jun=M, Jul=N, Aug=Q, Sep=U, Oct=V, Nov=X, Dec=Z
+_RESTRICTED_CONTRACT_MONTHS: dict[str, tuple[int, ...]] = {
+    # CME Lumber (LBR) lists odd delivery months only (Jan, Mar, May, Jul, Sep, Nov)
+    "LBR": (1, 3, 5, 7, 9, 11),
+}
 
 
-def get_forward_symbol(prefix: str, exchange: str, months: int = 12) -> str:
+def get_forward_symbol(prefix: str, exchange: str, months: int = 12, now=None) -> str:
     """Generate Yahoo Finance deferred contract symbol approximately `months` ahead."""
     from datetime import datetime
-    now = datetime.now()
-    total_months = now.month - 1 + months
-    year = now.year + total_months // 12
+    ref = now or datetime.now()
+    total_months = ref.month - 1 + months
+    year = ref.year + total_months // 12
     month = total_months % 12 + 1
+    allowed = _RESTRICTED_CONTRACT_MONTHS.get(prefix)
+    if allowed and month not in allowed:
+        next_months = [m for m in allowed if m >= month]
+        if next_months:
+            month = next_months[0]
+        else:
+            month = allowed[0]
+            year += 1
     return f"{prefix}{_FORWARD_MONTH_CODES[month - 1]}{str(year)[-2:]}.{exchange}"
 
 # ─── Mag 7 + AI Heavyweights ───

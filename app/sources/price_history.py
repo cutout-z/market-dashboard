@@ -49,9 +49,11 @@ def typical_end(df: pd.DataFrame | None) -> date | None:
 def stale_symbols(df: pd.DataFrame | None, today: date) -> list[str]:
     if df is None or df.empty:
         return []
+    tracked = set(all_tracked_symbols())
     ends = df.groupby("symbol")["date"].max()
-    missing = set(all_tracked_symbols()) - set(ends.index)
-    return sorted(missing | set(ends[ends < pd.Timestamp(today) - pd.Timedelta(days=STALE_DAYS)].index))
+    tracked_ends = ends[ends.index.isin(tracked)]
+    missing = tracked - set(tracked_ends.index)
+    return sorted(missing | set(tracked_ends[tracked_ends < pd.Timestamp(today) - pd.Timedelta(days=STALE_DAYS)].index))
 
 
 def merge_history(old: pd.DataFrame | None, new: pd.DataFrame) -> pd.DataFrame:
