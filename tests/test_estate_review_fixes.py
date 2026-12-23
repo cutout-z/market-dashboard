@@ -246,10 +246,12 @@ def test_polymarket_parses_json_encoded_outcome_prices(client):
             "volume": 2500000,
             "liquidity": 500000,
             "markets": [
-                {"groupItemTitle": "Candidate A", "outcomePrices": '["0.0075", "0.9925"]', "closed": False},
-                {"groupItemTitle": "Candidate B", "outcomePrices": '["0.2915", "0.7085"]', "closed": False},
-                {"groupItemTitle": "Candidate C", "outcomePrices": '["0.2095", "0.7905"]', "closed": False},
-                {"groupItemTitle": "Settled Option", "outcomePrices": '["1", "0"]', "closed": True},
+                {"groupItemTitle": "Candidate A", "outcomePrices": '["0.0075", "0.9925"]', "closed": False, "active": True, "archived": False},
+                {"groupItemTitle": "Other", "outcomePrices": '["0.5", "0.5"]', "closed": False, "active": False, "archived": False},
+                {"groupItemTitle": "Archived Candidate", "outcomePrices": '["0.49", "0.51"]', "closed": False, "active": False, "archived": True},
+                {"groupItemTitle": "Candidate B", "outcomePrices": '["0.2915", "0.7085"]', "closed": False, "active": True, "archived": False},
+                {"groupItemTitle": "Candidate C", "outcomePrices": '["0.2095", "0.7905"]', "closed": False, "active": True, "archived": False},
+                {"groupItemTitle": "Settled Option", "outcomePrices": '["1", "0"]', "closed": True, "active": True, "archived": False},
             ],
         },
         {
@@ -266,9 +268,11 @@ def test_polymarket_parses_json_encoded_outcome_prices(client):
     assert (items[0]["odds_yes"], items[0]["odds_no"]) == (14.1, 85.9)
     assert items[0]["top_outcomes"] == []
 
-    # Multi-market event selects highest-probability open outcome with labels, never raw index 0
+    # Multi-market event selects highest-probability LIVE outcome, excludes inactive/archived placeholders,
+    # and reports active outcome count rather than raw total slot count.
     assert items[1]["leading_outcome"] == "Candidate B"
     assert (items[1]["odds_yes"], items[1]["odds_no"]) == (29.1, 70.9)
+    assert items[1]["num_markets"] == 3
     assert [o["label"] for o in items[1]["top_outcomes"]] == ["Candidate B", "Candidate C", "Candidate A"]
     assert (items[2]["odds_yes"], items[2]["odds_no"]) == (72.0, 28.0)
 
@@ -277,8 +281,11 @@ def test_polymarket_parses_json_encoded_outcome_prices(client):
     assert "14.1%" in body and "85.9%" in body
     assert "Candidate B" in body and "29.1%" in body
     assert "Candidate C" in body and "20.9%" in body
-    # Multi-market card must not render bare YES/NO for Candidate A's 0.8%
+    assert "3 active outcomes" in body
+    # Multi-market card must not render placeholders, archived duplicates, or bare YES/NO
     gop_card = body[body.index("Republican Presidential Nominee 2028"):body.index("Legacy list outcomePrices")]
+    assert "Other" not in gop_card
+    assert "Archived Candidate" not in gop_card
     assert "YES" not in gop_card
     assert "NO" not in gop_card
 
@@ -376,13 +383,14 @@ def test_commodity_notes_dir_uses_env_and_generic_default(monkeypatch, tmp_path,
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     assert config.resolve_commodity_notes_dir() == nested
 
-    # Dynamic runtime env override reaches the route and populates the panel & Obsidian link
-    custom = tmp_path / "custom-notes" / "Commodities"
+    # Dynamic runtime env override reaches the route and populates the panel & Obsidian link (including custom folder name)
+    custom = tmp_path / "custom-notes" / "MetalNotes"
     custom.mkdir(parents=True)
     (custom / "GC=F — Gold.md").write_text("---\nticker: GC=F\n---\n## Overview\nUNIQUE_GOLD_OVERVIEW\n", encoding="utf-8")
     (custom / "ZN=F — Zinc.md").write_text("---\nticker: ZINC.L\n---\n## Overview\nUNIQUE_ZINC_OVERVIEW\n", encoding="utf-8")
     (custom / "LBS=F — Lumber.md").write_text("---\nticker: LBR=F\n---\n## Overview\nUNIQUE_LUMBER_OVERVIEW\n", encoding="utf-8")
     (custom / "HNRG — Coal (ETF).md").write_text("---\nticker: HNRG\n---\n## Overview\nUNIQUE_COAL_OVERVIEW\n", encoding="utf-8")
+    (custom / "PICK — Iron Ore Mining (ETF).md").write_text("---\nticker: PICK\n---\n## Overview\nUNIQUE_PICK_OVERVIEW\n", encoding="utf-8")
 
     monkeypatch.setenv("COMMODITY_NOTES_DIR", str(custom))
     assert config.resolve_commodity_notes_dir() == custom
@@ -390,13 +398,14 @@ def test_commodity_notes_dir_uses_env_and_generic_default(monkeypatch, tmp_path,
     resp = client.get("/partials/commodity-research?symbol=GC=F")
     assert resp.status_code == 200
     assert "UNIQUE_GOLD_OVERVIEW" in resp.text
-    assert "obsidian://open?vault=custom-notes&" in resp.text
+    assert "obsidian://open?vault=custom-notes&amp;file=MetalNotes%2F" in resp.text
 
-    # Renamed commodities still resolve their legacy alias notes and link to the real note file
+    # Renamed/slash-named commodities still resolve their legacy alias notes and link to the real note file
     for sym, expected_body, expected_uri_frag in [
         ("ZINC.L", "UNIQUE_ZINC_OVERVIEW", "ZN%3DF"),
         ("LBR=F", "UNIQUE_LUMBER_OVERVIEW", "LBS%3DF"),
         ("HNRG", "UNIQUE_COAL_OVERVIEW", "Coal%20%28ETF%29"),
+        ("PICK", "UNIQUE_PICK_OVERVIEW", "Iron%20Ore%20Mining"),
     ]:
         r = client.get(f"/partials/commodity-research?symbol={sym}")
         assert r.status_code == 200

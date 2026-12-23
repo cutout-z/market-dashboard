@@ -470,9 +470,10 @@ async def partial_commodity_research(request: Request, symbol: str = Query(...))
     note = note_path.read_text(encoding="utf-8") if note_path is not None else None
     data = _parse_quick_ref(note, symbol)
     file_enc = urllib.parse.quote(resolved_stem, safe="")
+    folder_enc = urllib.parse.quote(notes_dir.name, safe="")
     vault_name = os.environ.get("OBSIDIAN_VAULT_NAME") or notes_dir.parent.name
     vault_enc = urllib.parse.quote(vault_name, safe="")
-    obsidian_uri = f"obsidian://open?vault={vault_enc}&file=Commodities%2F{file_enc}"
+    obsidian_uri = f"obsidian://open?vault={vault_enc}&file={folder_enc}%2F{file_enc}"
     return templates.TemplateResponse(request, "partials/commodity_research.html", {
         "symbol": symbol,
         "data": data,

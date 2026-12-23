@@ -424,7 +424,8 @@ COMMODITIES = {
         "market_lens": "Construction cycles, infrastructure spend, Chinese demand, iron ore → steel margins.",
         "items": [
             {"symbol": "PICK",  "name": "Iron Ore / Mining (ETF)", "benchmark": "iShares Metals & Mining",
-             "drivers": "Chinese steel production, property sector health"},
+             "drivers": "Chinese steel production, property sector health",
+             "note_aliases": ["PICK — Iron Ore Mining (ETF)"]},
             {"symbol": "SLX",   "name": "Steel (ETF)",    "benchmark": "VanEck Steel",
              "drivers": "Construction activity, infrastructure spend, trade tariffs"},
         ],
