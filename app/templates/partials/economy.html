@@ -22,9 +22,9 @@
                         {% if val and val != '—' %}
                         {% set numeric_val = val | replace('%', '') | replace('$', '') | replace('T', '') | float(default=none) %}
                         {% if 'Rate' in ind or 'Inflation' in ind or 'Unemployment' in ind %}
-                            {# Color by relative level #}
-                            {% set nv = val | replace('%', '') | float(default=0) %}
-                            <span class="inline-block px-2 py-1 rounded"
+                            {# Color by relative level (handle target ranges like "4.00–4.25%") #}
+                            {% set nv = val.split('–')[-1].split('-')[-1] | replace('%', '') | float(default=0) %}
+                            <span class="inline-block px-2 py-1 rounded whitespace-nowrap"
                                   style="background: {% if nv > 5 %}rgba(239, 68, 68, 0.2){% elif nv > 3 %}rgba(251, 191, 36, 0.15){% else %}rgba(34, 197, 94, 0.15){% endif %};">
                                 {{ val }}
                             </span>
@@ -60,27 +60,28 @@
         </table>
     </div>
     <div class="mt-3 text-[10px] text-gray-600">
-        Inflation: FRED (monthly) for the USA and EU, IMF (annual) elsewhere. Unemployment: FRED (monthly) where current; EU, China and India are reference estimates. GDP/Fiscal: IMF WEO (annual). Other: reference estimates. Colors indicate relative levels.
+        Interest Rate: FRED target/policy rates (USA, Euro Area) and short-term overnight/interbank proxies (UK SONIA, OECD call/3M interbank); China is reference estimate. Inflation: FRED (monthly) for the USA and EU, IMF (annual) elsewhere. Unemployment: FRED (monthly) where current; EU, China and India are reference estimates. GDP/Fiscal: IMF WEO (annual). Other: reference estimates. Colors indicate relative levels.
     </div>
 </div>
 
-<!-- Central Bank Policy Rates -->
+<!-- Policy & Short-Term Benchmark Rates -->
 {% if cb_rates %}
 {% set valid_rates = [] %}
 {% for r in cb_rates %}{% if r.value is not none %}{% set _ = valid_rates.append(r) %}{% endif %}{% endfor %}
 {% if valid_rates %}
 <div class="panel bg-surface rounded-lg border border-gray-800 p-4 mt-4">
     <h3 class="text-sm font-semibold text-gray-300 mb-3">
-        Central Bank Policy Rates
+        Policy &amp; Short-Term Benchmark Rates
         <span class="text-[10px] font-normal text-blue-400 ml-2">FRED Live</span>
     </h3>
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
         {% for r in valid_rates %}
         <div class="p-3 rounded-md bg-gray-900/50 border border-gray-800/50">
             <div class="text-[10px] text-gray-500 uppercase tracking-wide">{{ r.country }}</div>
+            <div class="text-[11px] text-gray-400 mt-0.5">{{ r.name }}</div>
             <div class="text-lg font-mono font-semibold mt-0.5
                 {% if r.value > 5 %}text-loss{% elif r.value > 3 %}text-amber-400{% else %}text-gain{% endif %}">
-                {{ "{:.2f}%".format(r.value) }}
+                {% if r.range_display %}{{ r.range_display }}{% else %}{{ "{:.2f}%".format(r.value) }}{% endif %}
             </div>
             {% if r.change is not none %}
             <div class="text-[10px] font-mono
@@ -93,7 +94,7 @@
         {% endfor %}
     </div>
     <div class="mt-2 text-[10px] text-gray-600">
-        Live central bank policy rates across major economies. Source: FRED.
+        Official policy rates (Fed target range, ECB deposit facility) and short-term overnight/interbank benchmark proxies (UK SONIA, OECD call/3M interbank). Source: FRED.
     </div>
 </div>
 {% endif %}

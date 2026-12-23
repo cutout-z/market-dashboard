@@ -211,10 +211,11 @@ class Mag7Source(BaseSource):
             ticker = yf.Ticker("CHAT")
             info = ticker.info or {}
             price = info.get("regularMarketPrice") or info.get("currentPrice") or info.get("previousClose")
+            ytd_raw = info.get("ytdReturn")
             chat.update({
                 "price": round(price, 2) if price else None,
                 "aum": info.get("totalAssets"),
-                "ytd_return": round(info.get("ytdReturn") * 100, 1) if info.get("ytdReturn") is not None else None,
+                "ytd_return": round(ytd_raw, 2) if ytd_raw is not None else None,
                 "week52_low": info.get("fiftyTwoWeekLow"),
                 "week52_high": info.get("fiftyTwoWeekHigh"),
             })

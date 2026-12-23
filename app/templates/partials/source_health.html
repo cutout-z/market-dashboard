@@ -29,7 +29,7 @@
                         {% if row.status == 'fresh' %}
                         <span class="inline-block text-[10px] font-semibold text-gain bg-gain/10 rounded px-1.5 py-0.5">FRESH</span>
                         {% elif row.status == 'stale' %}
-                        <span class="inline-block text-[10px] font-semibold text-amber-500 bg-amber-500/10 rounded px-1.5 py-0.5">STALE</span>
+                        <span class="inline-block text-[10px] font-semibold text-amber-500 bg-amber-500/10 rounded px-1.5 py-0.5"{% if row.error %} title="{{ row.error }}"{% endif %}>STALE</span>
                         {% elif row.status == 'very-stale' %}
                         <span class="inline-block text-[10px] font-semibold text-loss bg-loss/10 rounded px-1.5 py-0.5">STALE+</span>
                         {% elif row.status == 'error' %}
@@ -70,7 +70,7 @@
         </table>
     </div>
     <div class="mt-3 flex items-center justify-between text-[10px] text-gray-600">
-        <span>Status: FRESH = within interval · STALE = 1-2x interval · STALE+ = >2x interval · Coverage = symbols with non-null price</span>
+        <span>Status: FRESH = within interval · STALE = 1-2x interval or reused fallback cache · STALE+ = >2x interval · Coverage = symbols with non-null price</span>
         {% if total_events %}
         <span>{{ total_events }} telemetry events collected</span>
         {% endif %}

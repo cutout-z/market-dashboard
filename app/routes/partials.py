@@ -1,7 +1,8 @@
 """HTMX partial endpoints — one per dashboard panel."""
 
+import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import re
@@ -18,7 +19,7 @@ from app.sources.forex import CORRELATION_PERIODS, ForexSource
 from app.sources.bonds import BondsSource
 from app.sources.economy_live import EconomyLiveSource
 from app.sources.polymarket import PolymarketSource
-from app.sources.news import NewsSource
+from app.sources.news import NewsSource, format_news_timestamp
 from app.sources.pulse import PulseSource
 from app.sources.calendar import CalendarSource, with_time_flags
 from app.sources.movers import MoversSource
@@ -28,7 +29,8 @@ from app.sources.commodities import CommoditiesSource
 from app.config import COMMODITY_LOOKUP, COMMODITY_NOTES_DIR
 from app.sources.intl_bonds import IntlBondsSource
 from app.sources.mag7 import Mag7Source
-from app.sources.price_history import PriceHistorySource
+from app.sources.price_history import PriceHistorySource, STALE_DAYS
+from app.sources.historical import HistoricalData
 from app.sources.earnings import EarningsSource, today_us
 from app.sources.fedwatch import FedWatchSource
 from app.sources.cot import COTSource
@@ -226,8 +228,13 @@ async def partial_polymarket(request: Request):
 @router.get("/news-feed", response_class=HTMLResponse)
 async def partial_news_feed(request: Request):
     data = news_source.get_cached() or {"items": []}
+    items = []
+    for item in data.get("items", []):
+        if isinstance(item, dict) and not item.get("published_display") and item.get("timestamp"):
+            item = {**item, "published_display": format_news_timestamp(item.get("timestamp"))}
+        items.append(item)
     return templates.TemplateResponse(request, "partials/news_feed.html", {
-        "items": data.get("items", []),
+        "items": items,
     })
 
 
@@ -440,7 +447,9 @@ async def partial_commodity_research(request: Request, symbol: str = Query(...))
     meta = COMMODITY_LOOKUP.get(symbol, {})
     name_enc = urllib.parse.quote(meta.get("name", ""), safe="")
     sym_enc = urllib.parse.quote(symbol, safe="")
-    obsidian_uri = f"obsidian://open?vault=ZC_Mac_Vault&file=Commodities%2F{sym_enc}%20%E2%80%94%20{name_enc}"
+    vault_name = os.environ.get("OBSIDIAN_VAULT_NAME") or COMMODITY_NOTES_DIR.parent.name
+    vault_enc = urllib.parse.quote(vault_name, safe="")
+    obsidian_uri = f"obsidian://open?vault={vault_enc}&file=Commodities%2F{sym_enc}%20%E2%80%94%20{name_enc}"
     return templates.TemplateResponse(request, "partials/commodity_research.html", {
         "symbol": symbol,
         "data": data,
@@ -509,12 +518,12 @@ async def partial_source_health(request: Request):
             status = "error"
         elif age is None:
             status = "no-data"
-        elif age < src.refresh_interval:
-            status = "fresh"
-        elif age < src.refresh_interval * 2:
+        elif age >= src.refresh_interval * 2:
+            status = "very-stale"
+        elif cache.get("_stale") or age >= src.refresh_interval:
             status = "stale"
         else:
-            status = "very-stale"
+            status = "fresh"
 
         score = reliability.get(src.cache_key)
         rows.append({
@@ -524,7 +533,7 @@ async def partial_source_health(request: Request):
             "age_secs": age,
             "status": status,
             "coverage": _count_coverage(cache),
-            "error": cache.get("error") if cache else None,
+            "error": (cache.get("error") or cache.get("_stale_reason")) if cache else None,
             "reliability": score.composite if score else None,
             "p95_ms": score.p95_ms if score else None,
             "success_rate": score.success_rate if score else None,
@@ -577,6 +586,43 @@ async def partial_shocks(
     })
 
 
+def _load_signal_prices(symbols: list[str], start: str) -> dict:
+    """Prefer live refreshed HistoricalData; fall back to signals.evaluate._load_prices."""
+    from signals.evaluate import _load_prices
+
+    if HistoricalData.is_loaded():
+        multi = HistoricalData.get_multi(symbols, column="close", start=start)
+        if not multi.empty:
+            prices = {
+                sym: multi[sym].dropna()
+                for sym in symbols
+                if sym in multi.columns and not multi[sym].dropna().empty
+            }
+            missing = [sym for sym in symbols if sym not in prices]
+            if not missing:
+                return prices
+            fallback = _load_prices(missing, start=start)
+            prices.update(fallback)
+            return prices
+    return _load_prices(symbols, start=start)
+
+
+def _format_signal_age(date_str: str, reference_day: date) -> tuple[int | None, str, bool]:
+    """Return (age_days, human_label, is_stale) for a signal as-of date."""
+    try:
+        obs_day = date.fromisoformat(date_str)
+    except (TypeError, ValueError):
+        return None, "", False
+    age_days = max(0, (reference_day - obs_day).days)
+    if age_days == 0:
+        label = "today"
+    elif age_days == 1:
+        label = "1d ago"
+    else:
+        label = f"{age_days}d ago"
+    return age_days, label, age_days > STALE_DAYS
+
+
 # ─── Signals ───
 @router.get("/signals", response_class=HTMLResponse)
 async def partial_signals(request: Request):
@@ -584,7 +630,6 @@ async def partial_signals(request: Request):
     from signals.autoresearch import MUTATION_RANGES
     from signals.htf_autoresearch import MUTATION_RANGES as HTF_MUTATION_RANGES
     from signals.htf_autoresearch import STRATEGY_REGISTRY as HTF_STRATEGY_REGISTRY
-    from signals.evaluate import _load_prices
     from signals import findings
 
     def format_value(value) -> str:
@@ -603,22 +648,33 @@ async def partial_signals(request: Request):
     mutation_ranges = {**MUTATION_RANGES, **HTF_MUTATION_RANGES}
 
     window_start = "2000-01-01"
+    ref_day = today_us()
     signal_states = []
+    valid_dates: list[str] = []
     for name, StratClass in strategy_registry.items():
         strategy = StratClass()
         needed = list(set(strategy.required_symbols() + [strategy.target_symbol]))
-        prices = _load_prices(needed, start=window_start)
+        prices = _load_signal_prices(needed, start=window_start)
         sigs = strategy.generate_signals(prices)
         last_val = int(sigs.iloc[-1]) if len(sigs) > 0 else 0
         last_date = str(sigs.index[-1].date()) if len(sigs) > 0 else "—"
+        age_days, age_label, is_stale = _format_signal_age(last_date, ref_day)
+        if age_days is not None:
+            valid_dates.append(last_date)
         signal_states.append({
             "name": name,
             "signal": last_val,
             "label": "LONG" if last_val == 1 else "FLAT" if last_val == 0 else "SHORT",
             "date": last_date,
+            "age_days": age_days,
+            "age_label": age_label,
+            "is_stale": is_stale,
             "version": strategy.version,
             "params": strategy.params,
         })
+
+    as_of_date = max(valid_dates) if valid_dates else None
+    as_of_age_days, as_of_age_label, as_of_stale = _format_signal_age(as_of_date or "", ref_day)
 
     leaderboard = findings.best_by_strategy()
     total_runs = findings.count()
@@ -646,6 +702,10 @@ async def partial_signals(request: Request):
 
     return templates.TemplateResponse(request, "partials/signals.html", {
         "signal_states": signal_states,
+        "as_of_date": as_of_date,
+        "as_of_age_days": as_of_age_days,
+        "as_of_age_label": as_of_age_label,
+        "as_of_stale": as_of_stale,
         "leaderboard": leaderboard,
         "total_runs": total_runs,
         "mutation_surfaces": mutation_surfaces,

@@ -65,10 +65,12 @@ FRED_UNEMPLOYMENT_SERIES = {
     # China and India: not in OECD harmonised series
 }
 
-# Central bank policy rates (for Interest Rate column)
+# Short-term benchmark rates for Interest Rate column (FRED).
+# USA uses DFEDTARL/DFEDTARU target range (fetched separately below to match FedWatch).
+# China's INTDSRCNM193N stopped updating in 2025-06 and falls back to reference data.
+FRED_US_TARGET_SERIES = ("DFEDTARL", "DFEDTARU")
+
 FRED_RATE_SERIES = {
-    "USA":       "FEDFUNDS",
-    "China":     "INTDSRCNM193N",
     "EU":        "ECBDFR",
     "Germany":   "ECBDFR",
     "Japan":     "IR3TIB01JPM156N",
@@ -218,6 +220,9 @@ async def _build_economy_data() -> dict:
             for country, series_id in FRED_RATE_SERIES.items():
                 fred_keys.append(("rate", country))
                 fred_coros.append(_fetch_fred_latest(client, fred_key, series_id))
+            for bound, series_id in zip(("us_rate_low", "us_rate_high"), FRED_US_TARGET_SERIES):
+                fred_keys.append((bound, "USA"))
+                fred_coros.append(_fetch_fred_latest(client, fred_key, series_id))
 
         for indicator in IMF_INDICATORS:
             imf_indicator_list.append(indicator)
@@ -231,6 +236,7 @@ async def _build_economy_data() -> dict:
 
     # ── Merge FRED results ──
     cpi_from_fred = set()
+    us_rate_bounds: dict[str, float] = {}
     for (kind, country), result in zip(fred_keys, fred_results):
         if isinstance(result, Exception) or result is None:
             continue
@@ -243,6 +249,18 @@ async def _build_economy_data() -> dict:
             data[country]["Unemployment"] = _fmt_pct(result)
         elif kind == "rate":
             data[country]["Interest Rate"] = _fmt_pct(result, decimals=2)
+        elif kind in ("us_rate_low", "us_rate_high"):
+            us_rate_bounds[kind] = result
+
+    if "us_rate_low" in us_rate_bounds and "us_rate_high" in us_rate_bounds:
+        lo, hi = us_rate_bounds["us_rate_low"], us_rate_bounds["us_rate_high"]
+        data["USA"]["Interest Rate"] = (
+            f"{lo:.2f}–{hi:.2f}%" if lo != hi else _fmt_pct(hi, decimals=2)
+        )
+    elif "us_rate_high" in us_rate_bounds:
+        data["USA"]["Interest Rate"] = _fmt_pct(us_rate_bounds["us_rate_high"], decimals=2)
+    elif "us_rate_low" in us_rate_bounds:
+        data["USA"]["Interest Rate"] = _fmt_pct(us_rate_bounds["us_rate_low"], decimals=2)
 
     # ── Merge IMF DataMapper results ──
     for imf_indicator, result in zip(imf_indicator_list, imf_results):

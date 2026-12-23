@@ -9,6 +9,7 @@ Provides:
 
 import json
 import os
+from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
@@ -68,7 +69,7 @@ BREAKEVEN_SERIES = [
 
 # Key economic indicators
 ECONOMIC_SERIES = [
-    {"series_id": "FEDFUNDS",   "name": "Fed Funds Rate",    "unit": "%",     "category": "rates"},
+    {"series_id": "DFF",        "name": "Effective Fed Funds", "unit": "%",     "category": "rates"},
     {"series_id": "CPIAUCSL",   "name": "CPI (All Urban)",   "unit": "index", "category": "inflation"},
     {"series_id": "CPILFESL",   "name": "Core CPI",          "unit": "index", "category": "inflation"},
     {"series_id": "UNRATE",     "name": "Unemployment Rate",  "unit": "%",     "category": "labor"},
@@ -189,44 +190,77 @@ class FredYieldSource(BaseSource):
         return None
 
 
-async def _fetch_fred_series_list(client: httpx.AsyncClient, key: str, series_list: list[dict]) -> list[dict]:
+async def _fetch_fred_single_value(
+    client: httpx.AsyncClient,
+    key: str,
+    series_id: str,
+    max_age_days: int | None = None,
+) -> tuple[float | None, float | None, str | None]:
+    """Fetch latest (value, prev_value, date) for one FRED series."""
+    resp = await client.get(FRED_BASE, params={
+        "series_id": series_id,
+        "api_key": key,
+        "file_type": "json",
+        "sort_order": "desc",
+        "limit": 2,
+    })
+    if resp.status_code != 200:
+        return None, None, None
+
+    obs = resp.json().get("observations", [])
+    value = None
+    prev_value = None
+    obs_date = None
+    for o in obs:
+        v = o.get("value", ".")
+        if v != "." and value is None:
+            obs_date = o.get("date")
+            if max_age_days is not None and obs_date:
+                cutoff = date.today() - timedelta(days=max_age_days)
+                if date.fromisoformat(obs_date) < cutoff:
+                    logger.debug("FRED %s stale (latest: %s), skipping", series_id, obs_date)
+                    return None, None, None
+            value = round(float(v), 3)
+        elif v != "." and prev_value is None:
+            prev_value = round(float(v), 3)
+
+    return value, prev_value, obs_date
+
+
+async def _fetch_fred_series_list(
+    client: httpx.AsyncClient,
+    key: str,
+    series_list: list[dict],
+    max_age_days: int | None = None,
+) -> list[dict]:
     """Shared helper to fetch a list of FRED series."""
     results = []
     for series in series_list:
         try:
-            resp = await client.get(FRED_BASE, params={
-                "series_id": series["series_id"],
-                "api_key": key,
-                "file_type": "json",
-                "sort_order": "desc",
-                "limit": 2,
-            })
-            if resp.status_code != 200:
-                results.append({**series, "value": None, "prev_value": None, "date": None, "change": None})
-                continue
-
-            data = resp.json()
-            obs = data.get("observations", [])
-
-            value = None
-            prev_value = None
-            date = None
-            for o in obs:
-                v = o.get("value", ".")
-                if v != "." and value is None:
-                    value = round(float(v), 3)
-                    date = o.get("date")
-                elif v != "." and prev_value is None:
-                    prev_value = round(float(v), 3)
-
+            value, prev_value, obs_date = await _fetch_fred_single_value(
+                client, key, series["series_id"], max_age_days=max_age_days
+            )
             change = round(value - prev_value, 3) if value is not None and prev_value is not None else None
-            results.append({
+            entry = {
                 **series,
                 "value": value,
                 "prev_value": prev_value,
                 "change": change,
-                "date": date,
-            })
+                "date": obs_date,
+            }
+            lower_sid = series.get("lower_series_id")
+            if lower_sid and value is not None:
+                lower_val, _, _ = await _fetch_fred_single_value(
+                    client, key, lower_sid, max_age_days=max_age_days
+                )
+                if lower_val is not None:
+                    entry["lower_value"] = lower_val
+                    entry["range_display"] = (
+                        f"{lower_val:.2f}–{value:.2f}%"
+                        if lower_val != value
+                        else f"{value:.2f}%"
+                    )
+            results.append(entry)
         except Exception as e:
             logger.debug("FRED %s error: %s", series["series_id"], e)
             results.append({**series, "value": None, "prev_value": None, "date": None, "change": None})
@@ -248,7 +282,7 @@ class FredEconomySource(BaseSource):
 
         async with httpx.AsyncClient(timeout=15) as client:
             nowcasts = await _fetch_fred_series_list(client, key, INFLATION_NOWCAST_SERIES)
-            cb_rates = await _fetch_fred_series_list(client, key, CENTRAL_BANK_RATES)
+            cb_rates = await _fetch_fred_series_list(client, key, CENTRAL_BANK_RATES, max_age_days=365)
             indicators = []
             for series in ECONOMIC_SERIES:
                 try:

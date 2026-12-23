@@ -100,6 +100,24 @@ class PolymarketSource(BaseSource):
             logger.warning("Polymarket curl fallback error: %s", e)
             return {"items": [], "error": str(e)}
 
+    def _extract_outcome_prices(self, raw_prices) -> tuple[float | None, float | None]:
+        """Parse outcomePrices which Polymarket returns as a JSON-encoded list string or list."""
+        parsed = raw_prices
+        if isinstance(raw_prices, str):
+            try:
+                parsed = json.loads(raw_prices)
+            except (json.JSONDecodeError, TypeError):
+                parsed = raw_prices
+
+        if isinstance(parsed, list):
+            if len(parsed) >= 2:
+                return self._to_pct(parsed[0]), self._to_pct(parsed[1])
+            if len(parsed) == 1:
+                return self._to_pct(parsed[0]), None
+            return None, None
+
+        return self._to_pct(parsed), None
+
     def _parse_events(self, raw: dict | list) -> dict:
         events = raw if isinstance(raw, list) else raw.get("events", raw.get("data", []))
         if not isinstance(events, list):
@@ -111,24 +129,21 @@ class PolymarketSource(BaseSource):
             odds_yes = None
             odds_no = None
             if markets:
-                m = markets[0]
-                odds_yes = m.get("outcomePrices", [None, None])
-                if isinstance(odds_yes, list) and len(odds_yes) >= 2:
-                    odds_no = odds_yes[1]
-                    odds_yes = odds_yes[0]
-                elif isinstance(odds_yes, str):
-                    try:
-                        odds_yes = float(odds_yes)
-                    except (ValueError, TypeError):
-                        odds_yes = None
+                # Prefer an open/active market with valid outcomePrices; fall back to any market.
+                ordered = [m for m in markets if not m.get("closed")] + [m for m in markets if m.get("closed")]
+                for m in ordered:
+                    y, n = self._extract_outcome_prices(m.get("outcomePrices"))
+                    if y is not None:
+                        odds_yes, odds_no = y, n
+                        break
 
             items.append({
                 "title": event.get("title", "Unknown"),
                 "slug": event.get("slug", ""),
                 "volume": event.get("volume", 0),
                 "liquidity": event.get("liquidity", 0),
-                "odds_yes": self._to_pct(odds_yes),
-                "odds_no": self._to_pct(odds_no),
+                "odds_yes": odds_yes,
+                "odds_no": odds_no,
                 "num_markets": len(markets),
                 "end_date": event.get("endDate"),
             })
