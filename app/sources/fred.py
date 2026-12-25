@@ -270,7 +270,9 @@ async def _fetch_fred_series_list(
                 else:
                     # Target range requires both bounds on the same observation date with lower <= upper
                     entry["value"] = None
+                    entry["prev_value"] = None
                     entry["change"] = None
+                    entry["date"] = None
             results.append(entry)
         except Exception as e:
             logger.debug("FRED %s error: %s", series["series_id"], e)
