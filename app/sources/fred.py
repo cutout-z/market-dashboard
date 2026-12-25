@@ -217,7 +217,10 @@ async def _fetch_fred_single_value(
         v = o.get("value", ".")
         if v != "." and value is None:
             obs_date = o.get("date")
-            if max_age_days is not None and obs_date:
+            if max_age_days is not None:
+                if not obs_date:
+                    logger.debug("FRED %s missing observation date, skipping", series_id)
+                    return None, None, None
                 cutoff = ref_day - timedelta(days=max_age_days)
                 if date.fromisoformat(obs_date) < cutoff:
                     logger.debug("FRED %s stale (latest: %s), skipping", series_id, obs_date)
@@ -256,7 +259,7 @@ async def _fetch_fred_series_list(
                 lower_val, _, lower_date = await _fetch_fred_single_value(
                     client, key, lower_sid, max_age_days=max_age_days, today=today
                 )
-                same_date = (lower_date == obs_date) or (lower_date is None and obs_date is None)
+                same_date = bool(obs_date) and lower_date == obs_date
                 if lower_val is not None and lower_val <= value and same_date:
                     entry["lower_value"] = lower_val
                     entry["range_display"] = (

@@ -6,13 +6,15 @@ Replaces the static DEFAULT_ECONOMY_DATA with:
   Current Acct/GDP, CPI fallback — all 10 countries, latest available year
 
 Refresh: 6 hours (monthly/annual source data).
-Falls back to DEFAULT_ECONOMY_DATA on any fetch error.
+On live fetch outage, returns an error payload so BaseSource preserves any prior
+cached live data as stale rather than overwriting it with static defaults.
 """
 
 import asyncio
 import copy
 import json
 import os
+from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
@@ -134,17 +136,34 @@ def _fmt_gdp_t(val_billions: float) -> str:
 
 # ─── Fetch helpers ────────────────────────────────────────────────────────────
 
+_FRED_RATE_IDS = frozenset(FRED_RATE_SERIES.values()) | frozenset(FRED_US_TARGET_SERIES)
+
+
+class _DatedValue(float):
+    """Float observation carrying its FRED observation date for bound-parity checks."""
+
+    obs_date: str | None
+
+    def __new__(cls, value: float, obs_date: str | None = None):
+        obj = super().__new__(cls, value)
+        obj.obs_date = obs_date
+        return obj
+
+
+def _today() -> date:
+    return date.today()
+
+
 async def _fetch_fred_latest(
     client: httpx.AsyncClient, key: str, series_id: str, units: str = "lin"
 ) -> float | None:
     """Fetch the latest non-missing value from a FRED series.
 
-    Returns None if the most recent observation is more than 18 months old —
-    this guards against stale series (e.g. OECD-sourced EU aggregates that
-    stopped being updated when OECD migrated platforms).
+    Applies a 365-day staleness cutoff for policy/benchmark rate series (matching
+    app/sources/fred.py) and an 18-month cutoff for slower macro series.
     """
-    from datetime import date, timedelta
-    _stale_cutoff = date.today() - timedelta(days=548)  # ~18 months
+    max_age_days = 365 if series_id in _FRED_RATE_IDS else 548
+    stale_cutoff = _today() - timedelta(days=max_age_days)
 
     try:
         resp = await client.get(FRED_BASE, params={
@@ -161,11 +180,14 @@ async def _fetch_fred_latest(
             v = obs.get("value", ".")
             if v == ".":
                 continue
-            obs_date = date.fromisoformat(obs.get("date", "2000-01-01"))
-            if obs_date < _stale_cutoff:
+            raw_date = obs.get("date")
+            if not raw_date:
+                continue
+            obs_date = date.fromisoformat(raw_date)
+            if obs_date < stale_cutoff:
                 logger.debug("FRED %s stale (latest: %s), skipping", series_id, obs_date)
                 return None
-            return float(v)
+            return _DatedValue(float(v), obs_date=raw_date)
     except Exception as e:
         logger.debug("FRED %s error: %s", series_id, e)
     return None
@@ -234,6 +256,27 @@ async def _build_economy_data() -> dict:
     fred_results = all_results[: len(fred_coros)]
     imf_results = all_results[len(fred_coros):]
 
+    fred_live_count = sum(
+        1 for r in fred_results if not isinstance(r, Exception) and r is not None
+    )
+    imf_live_count = sum(
+        1
+        for r in imf_results
+        if not isinstance(r, Exception)
+        and isinstance(r, dict)
+        and any(v is not None for v in r.values())
+    )
+    if fred_live_count == 0 and imf_live_count == 0:
+        raise RuntimeError("All live FRED and IMF economy fetches failed")
+    if fred_key and fred_live_count == 0:
+        raise RuntimeError("All live FRED economy fetches failed")
+
+    # Clear FRED-sourced Interest Rate cells so missing/stale series show "—"
+    # rather than stale static defaults (China remains reference estimate per footer).
+    for country in ("USA", *FRED_RATE_SERIES.keys()):
+        if country in data:
+            data[country]["Interest Rate"] = "—"
+
     # ── Merge FRED results ──
     cpi_from_fred = set()
     us_rate_bounds: dict[str, float] = {}
@@ -254,14 +297,17 @@ async def _build_economy_data() -> dict:
 
     if "us_rate_low" in us_rate_bounds and "us_rate_high" in us_rate_bounds:
         lo, hi = us_rate_bounds["us_rate_low"], us_rate_bounds["us_rate_high"]
-        if lo <= hi:
+        lo_date = getattr(lo, "obs_date", None)
+        hi_date = getattr(hi, "obs_date", None)
+        # If observation dates are present (real FRED fetches), require date parity
+        dates_ok = (lo_date == hi_date) if (lo_date is not None or hi_date is not None) else True
+        if lo <= hi and dates_ok:
             data["USA"]["Interest Rate"] = (
                 f"{lo:.2f}–{hi:.2f}%" if lo != hi else _fmt_pct(hi, decimals=2)
             )
         else:
             data["USA"]["Interest Rate"] = "—"
     else:
-        # Never fall back to the stale hardcoded reference default when live target bounds are missing
         data["USA"]["Interest Rate"] = "—"
 
     # ── Merge IMF DataMapper results ──

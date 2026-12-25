@@ -212,10 +212,23 @@ def test_fred_target_range_rejects_mismatched_dates_or_inverted_bounds():
     assert out_inv[0]["value"] is None
     assert "range_display" not in out_inv[0]
 
+    # Missing observation date on both bounds -> reject (None == None must not match)
+    def handler_missing_date(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"observations": [{"value": "4.25"}]})
 
-def test_economy_live_exception_preserves_prior_cache_as_stale(monkeypatch):
+    out_nodate = asyncio.run(run(handler_missing_date))
+    assert out_nodate[0]["value"] is None
+    assert "range_display" not in out_nodate[0]
+
+
+def test_economy_live_http_outage_and_parity_checks(monkeypatch):
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(economy_live, "_get_fred_key", lambda: "test-key")
+    if hasattr(economy_live, "_today"):
+        monkeypatch.setattr(economy_live, "_today", lambda: date(2026, 12, 23))
+
+    # 1. Total HTTP outage (FRED + IMF 500) must preserve prior live cache as STALE
     src = economy_live.EconomyLiveSource()
-    # Seed a good live cache first
     good_payload = {
         "countries": ["USA"],
         "indicators": ["Interest Rate"],
@@ -224,16 +237,53 @@ def test_economy_live_exception_preserves_prior_cache_as_stale(monkeypatch):
     src.save_cache(dict(good_payload))
     first_ts = src.get_cached()["_cached_at"]
 
-    async def boom():
-        raise RuntimeError("FRED outage")
+    def make_client(handler):
+        def factory(*args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            return real_async_client(*args, **kwargs)
+        return factory
 
-    monkeypatch.setattr(economy_live, "_build_economy_data", boom)
+    monkeypatch.setattr(
+        economy_live.httpx,
+        "AsyncClient",
+        make_client(lambda req: httpx.Response(500, json={})),
+    )
     kept = asyncio.run(src.refresh())
-    # Must preserve prior live data marked _stale instead of overwriting with hardcoded defaults
     assert kept["rows"][0]["Interest Rate"] == "4.00–4.25%"
     assert kept.get("_stale") is True
-    assert "FRED outage" in kept.get("_stale_reason", "")
     assert kept["_cached_at"] == first_ts
+
+    # 2. FRED-only outage while IMF succeeds also preserves prior live cache as STALE
+    def fred_down_imf_ok(req: httpx.Request) -> httpx.Response:
+        if "stlouisfed.org" in str(req.url):
+            return httpx.Response(500, json={})
+        return httpx.Response(200, json={"values": {"NGDPD": {"USA": {"2025": 30000}}}})
+
+    monkeypatch.setattr(economy_live.httpx, "AsyncClient", make_client(fred_down_imf_ok))
+    kept_fred = asyncio.run(src.refresh())
+    assert kept_fred["rows"][0]["Interest Rate"] == "4.00–4.25%"
+    assert kept_fred.get("_stale") is True
+    assert kept_fred["_cached_at"] == first_ts
+
+    # 3. Mid-release US date mismatch + missing non-US FRED rates -> "—", never early-2026 defaults
+    def partial_handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if "stlouisfed.org" in url:
+            sid = req.url.params.get("series_id", "")
+            if sid == "DFEDTARU":
+                return httpx.Response(200, json={"observations": [{"date": "2026-12-23", "value": "4.50"}]})
+            if sid == "DFEDTARL":
+                return httpx.Response(200, json={"observations": [{"date": "2026-12-22", "value": "4.00"}]})
+            if sid == "CPIAUCSL":
+                return httpx.Response(200, json={"observations": [{"date": "2026-11-01", "value": "3.1"}]})
+            return httpx.Response(500, json={})
+        return httpx.Response(200, json={"values": {}})
+
+    monkeypatch.setattr(economy_live.httpx, "AsyncClient", make_client(partial_handler))
+    data = asyncio.run(economy_live._build_economy_data())
+    assert data["USA"]["Interest Rate"] == "—"
+    assert data["UK"]["Interest Rate"] == "—"
+    assert data["EU"]["Interest Rate"] == "—"
 
 
 def test_economy_partial_renders_target_range_and_benchmark_heading(client):
@@ -365,19 +415,50 @@ def test_polymarket_closed_fallback_and_unlabelled_multimarket(client):
                 {"outcomePrices": '["0.40", "0.60"]', "closed": False, "active": True},
             ],
         },
+        {
+            "title": "Partially unlabelled multi-market",
+            "slug": "partial-unlabelled",
+            "volume": 20000,
+            "markets": [
+                {"outcomePrices": '["0.85", "0.15"]', "closed": False, "active": True},
+                {"groupItemTitle": "First Labelled", "outcomePrices": '["0.10", "0.90"]', "closed": False, "active": True},
+                {"groupItemTitle": "Second Labelled", "outcomePrices": '["0.05", "0.95"]', "closed": False, "active": True},
+                {"groupItemTitle": "Third Labelled", "outcomePrices": '["0.02", "0.98"]', "closed": False, "active": True},
+            ],
+        },
+        {
+            "title": "Unpriced multi-market with archived slots",
+            "slug": "unpriced-multi",
+            "volume": 5000,
+            "markets": [
+                {"groupItemTitle": "Live Unpriced", "outcomePrices": None, "closed": False, "active": True},
+                {"groupItemTitle": "Closed Slot", "outcomePrices": None, "closed": True, "active": False},
+                {"groupItemTitle": "Archived Slot", "outcomePrices": None, "closed": False, "active": False, "archived": True},
+            ],
+        },
     ]
     parsed = polymarket.PolymarketSource()._parse_events(raw)
     assert parsed["items"][0]["active_outcomes"] is False
     assert parsed["items"][1]["is_multi_market"] is True
+    # Partially unlabelled event keeps top 3 labelled outcomes and aligns odds_yes to top_outcomes[0]
+    partial = parsed["items"][2]
+    assert [o["label"] for o in partial["top_outcomes"]] == ["First Labelled", "Second Labelled", "Third Labelled"]
+    assert partial["leading_outcome"] == "First Labelled"
+    assert partial["odds_yes"] == 10.0
+    # Unpriced event counts only live_markets, not closed/archived slots
+    assert parsed["items"][3]["num_markets"] == 1
 
     (base.CACHE_DIR / "polymarket_events.json").write_text(json.dumps(parsed))
     body = client.get("/partials/polymarket").text
     closed_card = body[body.index("Closed-only multi-market"):body.index("Unlabelled multi-market")]
     assert "2 outcomes" in closed_card
     assert "active outcome" not in closed_card
-    unlabelled_card = body[body.index("Unlabelled multi-market"):]
+    unlabelled_card = body[body.index("Unlabelled multi-market"):body.index("Partially unlabelled multi-market")]
     assert "YES" not in unlabelled_card
     assert "NO" not in unlabelled_card
+    partial_card = body[body.index("Partially unlabelled multi-market"):body.index("Unpriced multi-market")]
+    assert "width: 10.0%" in partial_card
+    assert "width: 85.0%" not in partial_card
 
 
 # ─── News sorting and date display ───
