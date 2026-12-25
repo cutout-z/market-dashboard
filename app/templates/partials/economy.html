@@ -1,5 +1,6 @@
 <div class="panel bg-surface rounded-lg border border-gray-800 p-4">
     <h3 class="text-sm font-semibold text-gray-300 mb-3">Key Economic Indicators</h3>
+    {% if rows %}
     <div class="overflow-x-auto">
         <table class="w-full text-xs">
             <thead>
@@ -62,6 +63,11 @@
     <div class="mt-3 text-[10px] text-gray-600">
         Interest Rate: FRED target/policy rates (USA, Euro Area) and short-term overnight/interbank proxies (UK SONIA, OECD call/3M interbank); China is reference estimate. Inflation: FRED (monthly) for the USA and EU, IMF (annual) elsewhere. Unemployment: FRED (monthly) where current; EU, China and India are reference estimates. GDP/Fiscal: IMF WEO (annual). Other: reference estimates. Colors indicate relative levels.
     </div>
+    {% else %}
+    <div class="text-xs text-gray-500 py-4 text-center">
+        No data available{% if economy_error %} ({{ economy_error }}){% endif %}
+    </div>
+    {% endif %}
 </div>
 
 <!-- Policy & Short-Term Benchmark Rates -->

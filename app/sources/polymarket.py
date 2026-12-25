@@ -130,7 +130,9 @@ class PolymarketSource(BaseSource):
             odds_no = None
             leading_outcome = None
             top_outcomes: list[dict] = []
-            active_count = len(markets)
+            active_count = 0
+            active_outcomes = False
+            is_multi_market = len(markets) > 1
 
             if markets:
                 live_markets = [
@@ -139,14 +141,15 @@ class PolymarketSource(BaseSource):
                     and not m.get("archived")
                     and m.get("active") is not False
                 ]
-                pool = live_markets if live_markets else list(markets)
                 scored: list[tuple[float, float | None, dict]] = []
-                for m in pool:
+                for m in live_markets:
                     y, n = self._extract_outcome_prices(m.get("outcomePrices"))
                     if y is not None:
                         scored.append((y, n, m))
 
-                if not scored and live_markets and len(live_markets) < len(markets):
+                if scored:
+                    active_outcomes = True
+                else:
                     for m in markets:
                         if m not in live_markets:
                             y, n = self._extract_outcome_prices(m.get("outcomePrices"))
@@ -155,17 +158,29 @@ class PolymarketSource(BaseSource):
 
                 if scored:
                     active_count = len(scored)
-                    if len(markets) > 1:
+                    if is_multi_market:
                         scored.sort(key=lambda t: t[0], reverse=True)
-                        for y, _n, m in scored[:3]:
+                        labelled = []
+                        for y, n, m in scored:
                             label = (m.get("groupItemTitle") or m.get("question") or "").strip()
                             if label:
+                                labelled.append((y, n, label))
+                        if labelled:
+                            active_count = len(labelled)
+                            for y, _n, label in labelled[:3]:
                                 top_outcomes.append({"label": label, "odds": y})
-                        odds_yes, odds_no = scored[0][0], scored[0][1]
-                        if top_outcomes:
-                            leading_outcome = top_outcomes[0]["label"]
+                            odds_yes, odds_no = labelled[0][0], labelled[0][1]
+                            leading_outcome = labelled[0][2]
+                        else:
+                            odds_yes, odds_no = scored[0][0], scored[0][1]
                     else:
                         odds_yes, odds_no = scored[0][0], scored[0][1]
+                elif live_markets:
+                    active_outcomes = True
+                    active_count = len(live_markets)
+                else:
+                    active_outcomes = False
+                    active_count = len(markets)
 
             items.append({
                 "title": event.get("title", "Unknown"),
@@ -177,6 +192,8 @@ class PolymarketSource(BaseSource):
                 "leading_outcome": leading_outcome,
                 "top_outcomes": top_outcomes,
                 "num_markets": active_count,
+                "active_outcomes": active_outcomes,
+                "is_multi_market": is_multi_market,
                 "end_date": event.get("endDate"),
             })
 

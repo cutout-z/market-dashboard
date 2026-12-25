@@ -6,19 +6,22 @@ Replaces the static DEFAULT_ECONOMY_DATA with:
   Current Acct/GDP, CPI fallback — all 10 countries, latest available year
 
 Refresh: 6 hours (monthly/annual source data).
-Falls back to DEFAULT_ECONOMY_DATA on any fetch error.
+On live fetch outage, returns an error payload so BaseSource preserves any prior
+cached live data as stale rather than overwriting it with static defaults.
 """
 
 import asyncio
 import copy
 import json
 import os
+from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
 
 from app.config import ECONOMY_COUNTRIES, ECONOMY_INDICATORS
 from app.sources.base import BaseSource, logger
+from app.sources.earnings import today_us
 from app.sources.economy import DEFAULT_ECONOMY_DATA
 
 # ─── FRED ────────────────────────────────────────────────────────────────────
@@ -109,10 +112,6 @@ IMF_INDICATORS = {
     "BCA_NGDPD":    "Current Acct/GDP",   # Current account % of GDP
 }
 
-# Current year — for data freshness cap
-_CURRENT_YEAR = 2026
-
-
 def _latest_imf_value(values_by_year: dict, max_year: int) -> float | None:
     """Return the value for the latest year <= max_year with a non-None value."""
     eligible = {
@@ -134,70 +133,103 @@ def _fmt_gdp_t(val_billions: float) -> str:
 
 # ─── Fetch helpers ────────────────────────────────────────────────────────────
 
+_FRED_RATE_IDS = frozenset(FRED_RATE_SERIES.values()) | frozenset(FRED_US_TARGET_SERIES)
+
+
+class _DatedValue(float):
+    """Float observation carrying its FRED observation date for bound-parity checks."""
+
+    obs_date: str | None
+
+    def __new__(cls, value: float, obs_date: str | None = None):
+        obj = super().__new__(cls, value)
+        obj.obs_date = obs_date
+        return obj
+
+
+def _today() -> date:
+    return today_us()
+
+
 async def _fetch_fred_latest(
-    client: httpx.AsyncClient, key: str, series_id: str, units: str = "lin"
+    client: httpx.AsyncClient,
+    key: str,
+    series_id: str,
+    units: str = "lin",
+    today: date | None = None,
 ) -> float | None:
     """Fetch the latest non-missing value from a FRED series.
 
-    Returns None if the most recent observation is more than 18 months old —
-    this guards against stale series (e.g. OECD-sourced EU aggregates that
-    stopped being updated when OECD migrated platforms).
+    Raises on HTTP non-200 or transport errors so callers do not confuse outages
+    or rate limits with genuinely stale/empty series. Returns None only on HTTP 200
+    when the latest observation is missing a date or older than the staleness cutoff
+    (365 days for policy/benchmark rates, 548 days for slower macro series).
     """
-    from datetime import date, timedelta
-    _stale_cutoff = date.today() - timedelta(days=548)  # ~18 months
+    ref_day = today or _today()
+    max_age_days = 365 if series_id in _FRED_RATE_IDS else 548
+    stale_cutoff = ref_day - timedelta(days=max_age_days)
 
-    try:
-        resp = await client.get(FRED_BASE, params={
-            "series_id": series_id,
-            "api_key": key,
-            "file_type": "json",
-            "sort_order": "desc",
-            "units": units,
-            "limit": 3,
-        })
-        if resp.status_code != 200:
+    resp = await client.get(FRED_BASE, params={
+        "series_id": series_id,
+        "api_key": key,
+        "file_type": "json",
+        "sort_order": "desc",
+        "units": units,
+        "limit": 3,
+    })
+    if resp.status_code != 200:
+        raise RuntimeError(f"FRED {series_id} HTTP {resp.status_code}")
+    for obs in resp.json().get("observations", []):
+        v = obs.get("value", ".")
+        if v == ".":
+            continue
+        raw_date = obs.get("date")
+        if not raw_date:
+            logger.debug("FRED %s missing observation date, skipping", series_id)
             return None
-        for obs in resp.json().get("observations", []):
-            v = obs.get("value", ".")
-            if v == ".":
-                continue
-            obs_date = date.fromisoformat(obs.get("date", "2000-01-01"))
-            if obs_date < _stale_cutoff:
-                logger.debug("FRED %s stale (latest: %s), skipping", series_id, obs_date)
-                return None
-            return float(v)
-    except Exception as e:
-        logger.debug("FRED %s error: %s", series_id, e)
+        obs_date = date.fromisoformat(raw_date)
+        if obs_date < stale_cutoff:
+            logger.debug("FRED %s stale (latest: %s), skipping", series_id, obs_date)
+            return None
+        return _DatedValue(float(v), obs_date=raw_date)
     return None
 
 
-async def _fetch_imf_indicator(client: httpx.AsyncClient, indicator: str, imf_codes: list[str]) -> dict[str, float | None]:
-    """Fetch one IMF DataMapper indicator for all countries. Returns {imf_code: value}."""
+async def _fetch_imf_indicator(
+    client: httpx.AsyncClient,
+    indicator: str,
+    imf_codes: list[str],
+    today: date | None = None,
+) -> dict[str, float | None]:
+    """Fetch one IMF DataMapper indicator for all countries. Returns {imf_code: value}.
+
+    Raises on HTTP non-200 or transport errors so outages are never mistaken for empty data.
+    """
     country_str = "/".join(imf_codes)
-    try:
-        resp = await client.get(
-            f"{IMF_DATAMAPPER_BASE}/{indicator}/{country_str}",
-            timeout=20,
-        )
-        if resp.status_code != 200:
-            logger.debug("IMF DataMapper %s HTTP %d", indicator, resp.status_code)
-            return {}
-        raw = resp.json().get("values", {}).get(indicator, {})
-        # Use latest year <= current year - 1 (previous year = most recent full year)
-        max_year = _CURRENT_YEAR - 1
-        return {
-            code: _latest_imf_value(vals, max_year)
-            for code, vals in raw.items()
-        }
-    except Exception as e:
-        logger.debug("IMF DataMapper %s error: %s", indicator, e)
-        return {}
+    resp = await client.get(
+        f"{IMF_DATAMAPPER_BASE}/{indicator}/{country_str}",
+        timeout=20,
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"IMF DataMapper {indicator} HTTP {resp.status_code}")
+    raw = resp.json().get("values", {}).get(indicator, {})
+    # Use latest year <= current year - 1 (previous year = most recent full year)
+    max_year = (today or _today()).year - 1
+    return {
+        code: _latest_imf_value(vals, max_year)
+        for code, vals in raw.items()
+    }
 
 
 # ─── Main build ──────────────────────────────────────────────────────────────
 
-async def _build_economy_data() -> dict:
-    """Fetch live data and merge with DEFAULT_ECONOMY_DATA fallback."""
+async def _build_economy_data(today: date | None = None) -> dict:
+    """Fetch live data and merge with reference structure.
+
+    Raises on upstream HTTP/transport failures or when FRED/IMF returns zero live data,
+    so EconomyLiveSource.fetch() can report an error and BaseSource can keep prior
+    cached live data as stale.
+    """
     data = copy.deepcopy(DEFAULT_ECONOMY_DATA)
 
     fred_key = _get_fred_key()
@@ -208,25 +240,27 @@ async def _build_economy_data() -> dict:
     fred_coros = []
     imf_indicator_list: list[str] = []
     imf_coros = []
+    fred_kw = {"today": today} if today is not None else {}
+    imf_kw = {"today": today} if today is not None else {}
 
     async with httpx.AsyncClient(timeout=15) as client:
         if fred_key:
             for country, series_id in FRED_CPI_SERIES.items():
                 fred_keys.append(("cpi", country))
-                fred_coros.append(_fetch_fred_latest(client, fred_key, series_id, "pc1"))
+                fred_coros.append(_fetch_fred_latest(client, fred_key, series_id, "pc1", **fred_kw))
             for country, series_id in FRED_UNEMPLOYMENT_SERIES.items():
                 fred_keys.append(("unemp", country))
-                fred_coros.append(_fetch_fred_latest(client, fred_key, series_id))
+                fred_coros.append(_fetch_fred_latest(client, fred_key, series_id, **fred_kw))
             for country, series_id in FRED_RATE_SERIES.items():
                 fred_keys.append(("rate", country))
-                fred_coros.append(_fetch_fred_latest(client, fred_key, series_id))
+                fred_coros.append(_fetch_fred_latest(client, fred_key, series_id, **fred_kw))
             for bound, series_id in zip(("us_rate_low", "us_rate_high"), FRED_US_TARGET_SERIES):
                 fred_keys.append((bound, "USA"))
-                fred_coros.append(_fetch_fred_latest(client, fred_key, series_id))
+                fred_coros.append(_fetch_fred_latest(client, fred_key, series_id, **fred_kw))
 
         for indicator in IMF_INDICATORS:
             imf_indicator_list.append(indicator)
-            imf_coros.append(_fetch_imf_indicator(client, indicator, imf_codes))
+            imf_coros.append(_fetch_imf_indicator(client, indicator, imf_codes, **imf_kw))
 
         # Run all concurrently
         all_results = await asyncio.gather(*(fred_coros + imf_coros), return_exceptions=True)
@@ -234,11 +268,36 @@ async def _build_economy_data() -> dict:
     fred_results = all_results[: len(fred_coros)]
     imf_results = all_results[len(fred_coros):]
 
+    fred_errors = [r for r in fred_results if isinstance(r, Exception)]
+    imf_errors = [r for r in imf_results if isinstance(r, Exception)]
+    if fred_errors or imf_errors:
+        sample = (fred_errors + imf_errors)[0]
+        raise RuntimeError(
+            f"Upstream economy fetch failed ({len(fred_errors)} FRED, {len(imf_errors)} IMF): {sample}"
+        )
+
+    fred_live_count = sum(1 for r in fred_results if r is not None)
+    imf_live_count = sum(
+        1
+        for r in imf_results
+        if isinstance(r, dict) and any(v is not None for v in r.values())
+    )
+    if imf_live_count == 0:
+        raise RuntimeError("All live IMF economy fetches returned empty")
+    if fred_key and fred_live_count == 0:
+        raise RuntimeError("All live FRED economy fetches returned empty")
+
+    # Clear FRED-sourced Interest Rate cells so missing/stale series show "—"
+    # rather than stale static defaults (China remains reference estimate per footer).
+    for country in ("USA", *FRED_RATE_SERIES.keys()):
+        if country in data:
+            data[country]["Interest Rate"] = "—"
+
     # ── Merge FRED results ──
     cpi_from_fred = set()
     us_rate_bounds: dict[str, float] = {}
     for (kind, country), result in zip(fred_keys, fred_results):
-        if isinstance(result, Exception) or result is None:
+        if result is None:
             continue
         if country not in data:
             continue
@@ -254,9 +313,20 @@ async def _build_economy_data() -> dict:
 
     if "us_rate_low" in us_rate_bounds and "us_rate_high" in us_rate_bounds:
         lo, hi = us_rate_bounds["us_rate_low"], us_rate_bounds["us_rate_high"]
-        data["USA"]["Interest Rate"] = (
-            f"{lo:.2f}–{hi:.2f}%" if lo != hi else _fmt_pct(hi, decimals=2)
-        )
+        if isinstance(lo, _DatedValue) or isinstance(hi, _DatedValue):
+            lo_date = getattr(lo, "obs_date", None)
+            hi_date = getattr(hi, "obs_date", None)
+            dates_ok = bool(lo_date) and lo_date == hi_date
+        else:
+            dates_ok = True
+        if lo <= hi and dates_ok:
+            data["USA"]["Interest Rate"] = (
+                f"{lo:.2f}–{hi:.2f}%" if lo != hi else _fmt_pct(hi, decimals=2)
+            )
+        else:
+            data["USA"]["Interest Rate"] = "—"
+    else:
+        data["USA"]["Interest Rate"] = "—"
 
     # ── Merge IMF DataMapper results ──
     for imf_indicator, result in zip(imf_indicator_list, imf_results):
@@ -296,8 +366,13 @@ class EconomyLiveSource(BaseSource):
         try:
             data = await _build_economy_data()
         except Exception as e:
-            logger.warning("EconomyLiveSource fetch error, using defaults: %s", e)
-            data = copy.deepcopy(DEFAULT_ECONOMY_DATA)
+            logger.warning("EconomyLiveSource fetch error: %s", e)
+            return {
+                "countries": [],
+                "indicators": [],
+                "rows": [],
+                "error": str(e),
+            }
 
         rows = []
         for country in ECONOMY_COUNTRIES:

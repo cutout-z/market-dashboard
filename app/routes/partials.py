@@ -201,6 +201,7 @@ async def partial_economy(request: Request):
     return templates.TemplateResponse(request, "partials/economy.html", {
         "rows": ref_data.get("rows", []),
         "indicators": ref_data.get("indicators", []),
+        "economy_error": ref_data.get("error"),
         "fred_indicators": fred_data.get("indicators", []),
         "nowcasts": fred_data.get("nowcasts", []),
         "cb_rates": fred_data.get("cb_rates", []),

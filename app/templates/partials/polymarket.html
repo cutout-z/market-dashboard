@@ -24,7 +24,7 @@
             {% endfor %}
         </div>
         <div class="flex items-center justify-between">
-            <span class="text-[10px] text-gray-500">{{ item.num_markets }} active {{ "outcome" if item.num_markets == 1 else "outcomes" }}</span>
+            <span class="text-[10px] text-gray-500">{{ item.num_markets }} {{ "active " if item.active_outcomes else "" }}{{ "outcome" if item.num_markets == 1 else "outcomes" }}</span>
             {% if item.volume %}
             <div class="text-[10px] text-gray-600">${{ "{:,.0f}".format(item.volume) }} vol</div>
             {% endif %}
@@ -34,6 +34,13 @@
             <div class="h-full rounded-full bg-blue-500/60" style="width: {{ item.odds_yes }}%"></div>
         </div>
         {% endif %}
+        {% elif item.is_multi_market %}
+        <div class="flex items-center justify-between">
+            <span class="text-[10px] text-gray-500">{{ item.num_markets }} {{ "active " if item.active_outcomes else "" }}{{ "outcome" if item.num_markets == 1 else "outcomes" }}</span>
+            {% if item.volume %}
+            <div class="text-[10px] text-gray-600">${{ "{:,.0f}".format(item.volume) }} vol</div>
+            {% endif %}
+        </div>
         {% else %}
         <div class="flex items-center justify-between">
             <div class="flex items-center gap-3">

@@ -217,7 +217,10 @@ async def _fetch_fred_single_value(
         v = o.get("value", ".")
         if v != "." and value is None:
             obs_date = o.get("date")
-            if max_age_days is not None and obs_date:
+            if max_age_days is not None:
+                if not obs_date:
+                    logger.debug("FRED %s missing observation date, skipping", series_id)
+                    return None, None, None
                 cutoff = ref_day - timedelta(days=max_age_days)
                 if date.fromisoformat(obs_date) < cutoff:
                     logger.debug("FRED %s stale (latest: %s), skipping", series_id, obs_date)
@@ -253,10 +256,11 @@ async def _fetch_fred_series_list(
             }
             lower_sid = series.get("lower_series_id")
             if lower_sid and value is not None:
-                lower_val, _, _ = await _fetch_fred_single_value(
+                lower_val, _, lower_date = await _fetch_fred_single_value(
                     client, key, lower_sid, max_age_days=max_age_days, today=today
                 )
-                if lower_val is not None:
+                same_date = bool(obs_date) and lower_date == obs_date
+                if lower_val is not None and lower_val <= value and same_date:
                     entry["lower_value"] = lower_val
                     entry["range_display"] = (
                         f"{lower_val:.2f}–{value:.2f}%"
@@ -264,9 +268,11 @@ async def _fetch_fred_series_list(
                         else f"{value:.2f}%"
                     )
                 else:
-                    # Target range requires both bounds; never report a single bound as the range
+                    # Target range requires both bounds on the same observation date with lower <= upper
                     entry["value"] = None
+                    entry["prev_value"] = None
                     entry["change"] = None
+                    entry["date"] = None
             results.append(entry)
         except Exception as e:
             logger.debug("FRED %s error: %s", series["series_id"], e)
