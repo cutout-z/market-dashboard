@@ -131,6 +131,8 @@ class PolymarketSource(BaseSource):
             leading_outcome = None
             top_outcomes: list[dict] = []
             active_count = len(markets)
+            active_outcomes = False
+            is_multi_market = len(markets) > 1
 
             if markets:
                 live_markets = [
@@ -139,14 +141,15 @@ class PolymarketSource(BaseSource):
                     and not m.get("archived")
                     and m.get("active") is not False
                 ]
-                pool = live_markets if live_markets else list(markets)
                 scored: list[tuple[float, float | None, dict]] = []
-                for m in pool:
+                for m in live_markets:
                     y, n = self._extract_outcome_prices(m.get("outcomePrices"))
                     if y is not None:
                         scored.append((y, n, m))
 
-                if not scored and live_markets and len(live_markets) < len(markets):
+                if scored:
+                    active_outcomes = True
+                else:
                     for m in markets:
                         if m not in live_markets:
                             y, n = self._extract_outcome_prices(m.get("outcomePrices"))
@@ -155,7 +158,7 @@ class PolymarketSource(BaseSource):
 
                 if scored:
                     active_count = len(scored)
-                    if len(markets) > 1:
+                    if is_multi_market:
                         scored.sort(key=lambda t: t[0], reverse=True)
                         for y, _n, m in scored[:3]:
                             label = (m.get("groupItemTitle") or m.get("question") or "").strip()
@@ -177,6 +180,8 @@ class PolymarketSource(BaseSource):
                 "leading_outcome": leading_outcome,
                 "top_outcomes": top_outcomes,
                 "num_markets": active_count,
+                "active_outcomes": active_outcomes,
+                "is_multi_market": is_multi_market,
                 "end_date": event.get("endDate"),
             })
 

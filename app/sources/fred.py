@@ -253,10 +253,11 @@ async def _fetch_fred_series_list(
             }
             lower_sid = series.get("lower_series_id")
             if lower_sid and value is not None:
-                lower_val, _, _ = await _fetch_fred_single_value(
+                lower_val, _, lower_date = await _fetch_fred_single_value(
                     client, key, lower_sid, max_age_days=max_age_days, today=today
                 )
-                if lower_val is not None:
+                same_date = (lower_date == obs_date) or (lower_date is None and obs_date is None)
+                if lower_val is not None and lower_val <= value and same_date:
                     entry["lower_value"] = lower_val
                     entry["range_display"] = (
                         f"{lower_val:.2f}–{value:.2f}%"
@@ -264,7 +265,7 @@ async def _fetch_fred_series_list(
                         else f"{value:.2f}%"
                     )
                 else:
-                    # Target range requires both bounds; never report a single bound as the range
+                    # Target range requires both bounds on the same observation date with lower <= upper
                     entry["value"] = None
                     entry["change"] = None
             results.append(entry)

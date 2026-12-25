@@ -254,9 +254,15 @@ async def _build_economy_data() -> dict:
 
     if "us_rate_low" in us_rate_bounds and "us_rate_high" in us_rate_bounds:
         lo, hi = us_rate_bounds["us_rate_low"], us_rate_bounds["us_rate_high"]
-        data["USA"]["Interest Rate"] = (
-            f"{lo:.2f}–{hi:.2f}%" if lo != hi else _fmt_pct(hi, decimals=2)
-        )
+        if lo <= hi:
+            data["USA"]["Interest Rate"] = (
+                f"{lo:.2f}–{hi:.2f}%" if lo != hi else _fmt_pct(hi, decimals=2)
+            )
+        else:
+            data["USA"]["Interest Rate"] = "—"
+    else:
+        # Never fall back to the stale hardcoded reference default when live target bounds are missing
+        data["USA"]["Interest Rate"] = "—"
 
     # ── Merge IMF DataMapper results ──
     for imf_indicator, result in zip(imf_indicator_list, imf_results):
@@ -296,8 +302,13 @@ class EconomyLiveSource(BaseSource):
         try:
             data = await _build_economy_data()
         except Exception as e:
-            logger.warning("EconomyLiveSource fetch error, using defaults: %s", e)
-            data = copy.deepcopy(DEFAULT_ECONOMY_DATA)
+            logger.warning("EconomyLiveSource fetch error: %s", e)
+            return {
+                "countries": [],
+                "indicators": [],
+                "rows": [],
+                "error": str(e),
+            }
 
         rows = []
         for country in ECONOMY_COUNTRIES:

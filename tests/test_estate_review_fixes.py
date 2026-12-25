@@ -178,7 +178,62 @@ def test_partial_us_target_range_not_reported_as_full_range(monkeypatch):
     monkeypatch.setattr(economy_live, "_fetch_fred_latest", fake_fred)
     monkeypatch.setattr(economy_live, "_fetch_imf_indicator", fake_imf)
     data = asyncio.run(economy_live._build_economy_data())
-    assert data["USA"]["Interest Rate"] != "4.25%"
+    # Must show "—" rather than falling back to stale hardcoded "5.25%" or one bound "4.25%"
+    assert data["USA"]["Interest Rate"] == "—"
+
+
+def test_fred_target_range_rejects_mismatched_dates_or_inverted_bounds():
+    today = date(2026, 12, 23)
+
+    # Different observation dates on upper vs lower bound -> reject partial mid-release mix
+    def handler_date_mismatch(request: httpx.Request) -> httpx.Response:
+        sid = request.url.params.get("series_id", "")
+        if sid == "DFEDTARU":
+            return httpx.Response(200, json={"observations": [{"date": "2026-12-23", "value": "4.00"}]})
+        return httpx.Response(200, json={"observations": [{"date": "2026-12-22", "value": "4.00"}]})
+
+    async def run(h):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(h)) as c:
+            return await fred._fetch_fred_series_list(
+                c, "k", [config.CENTRAL_BANK_RATES[0]], max_age_days=365, today=today
+            )
+
+    out_mismatch = asyncio.run(run(handler_date_mismatch))
+    assert out_mismatch[0]["value"] is None
+    assert "range_display" not in out_mismatch[0]
+
+    # Inverted bounds (lower > upper) -> reject
+    def handler_inverted(request: httpx.Request) -> httpx.Response:
+        sid = request.url.params.get("series_id", "")
+        val = "4.00" if sid == "DFEDTARU" else "4.25"
+        return httpx.Response(200, json={"observations": [{"date": "2026-12-23", "value": val}]})
+
+    out_inv = asyncio.run(run(handler_inverted))
+    assert out_inv[0]["value"] is None
+    assert "range_display" not in out_inv[0]
+
+
+def test_economy_live_exception_preserves_prior_cache_as_stale(monkeypatch):
+    src = economy_live.EconomyLiveSource()
+    # Seed a good live cache first
+    good_payload = {
+        "countries": ["USA"],
+        "indicators": ["Interest Rate"],
+        "rows": [{"country": "USA", "Interest Rate": "4.00–4.25%"}],
+    }
+    src.save_cache(dict(good_payload))
+    first_ts = src.get_cached()["_cached_at"]
+
+    async def boom():
+        raise RuntimeError("FRED outage")
+
+    monkeypatch.setattr(economy_live, "_build_economy_data", boom)
+    kept = asyncio.run(src.refresh())
+    # Must preserve prior live data marked _stale instead of overwriting with hardcoded defaults
+    assert kept["rows"][0]["Interest Rate"] == "4.00–4.25%"
+    assert kept.get("_stale") is True
+    assert "FRED outage" in kept.get("_stale_reason", "")
+    assert kept["_cached_at"] == first_ts
 
 
 def test_economy_partial_renders_target_range_and_benchmark_heading(client):
@@ -290,6 +345,41 @@ def test_polymarket_parses_json_encoded_outcome_prices(client):
     assert "NO" not in gop_card
 
 
+def test_polymarket_closed_fallback_and_unlabelled_multimarket(client):
+    raw = [
+        {
+            "title": "Closed-only multi-market",
+            "slug": "closed-only",
+            "volume": 50000,
+            "markets": [
+                {"groupItemTitle": "Option X", "outcomePrices": '["0.80", "0.20"]', "closed": True, "active": False},
+                {"groupItemTitle": "Option Y", "outcomePrices": '["0.20", "0.80"]', "closed": True, "active": False},
+            ],
+        },
+        {
+            "title": "Unlabelled multi-market",
+            "slug": "unlabelled-multi",
+            "volume": 10000,
+            "markets": [
+                {"outcomePrices": '["0.60", "0.40"]', "closed": False, "active": True},
+                {"outcomePrices": '["0.40", "0.60"]', "closed": False, "active": True},
+            ],
+        },
+    ]
+    parsed = polymarket.PolymarketSource()._parse_events(raw)
+    assert parsed["items"][0]["active_outcomes"] is False
+    assert parsed["items"][1]["is_multi_market"] is True
+
+    (base.CACHE_DIR / "polymarket_events.json").write_text(json.dumps(parsed))
+    body = client.get("/partials/polymarket").text
+    closed_card = body[body.index("Closed-only multi-market"):body.index("Unlabelled multi-market")]
+    assert "2 outcomes" in closed_card
+    assert "active outcome" not in closed_card
+    unlabelled_card = body[body.index("Unlabelled multi-market"):]
+    assert "YES" not in unlabelled_card
+    assert "NO" not in unlabelled_card
+
+
 # ─── News sorting and date display ───
 
 def test_news_sorted_by_parsed_timestamp_and_displays_date(monkeypatch, client):
@@ -353,8 +443,9 @@ def test_news_sorted_by_parsed_timestamp_and_displays_date(monkeypatch, client):
 # ─── FOMC schedule future guard ───
 
 def test_fomc_schedule_has_at_least_two_upcoming_meetings():
-    today = date.today().isoformat()
+    today = today_us().isoformat()
     dates = getattr(fedwatch, "FOMC_DATES", getattr(fedwatch, "FOMC_DATES_2025_2026", []))
+    assert "2027-10-27" not in dates  # strategy-only meeting with no rate decision
     upcoming = [d for d in dates if d >= today]
     assert len(upcoming) >= 2, (
         f"Fewer than 2 upcoming FOMC meetings remain ({upcoming}); "
