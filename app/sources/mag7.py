@@ -1,7 +1,9 @@
 """Mag 7 + AI heavyweight equities — price returns via Yahoo spark, fundamentals via yfinance."""
 
 import asyncio
+import atexit
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 
 import requests
 import yfinance as yf
@@ -22,6 +24,40 @@ RETURN_PERIODS = {
 
 MAG7_TICKERS = {"AAPL", "MSFT", "GOOGL", "AMZN", "NVDA", "META", "TSLA"}
 _SP500_DIVISOR = 8.9e9
+
+_YF_MAX_WORKERS = 6
+_YF_EXECUTOR_LOCK = threading.Lock()
+_yf_executor: ThreadPoolExecutor | None = None
+
+
+def _get_yf_executor() -> ThreadPoolExecutor:
+    """Return a shared bounded ThreadPoolExecutor for yfinance calls.
+
+    Reusing a fixed pool prevents per-refresh ephemeral threads from leaking
+    yfinance's thread-local SQLite cache (tkr-tz.db / cookies.db) and curl_cffi
+    file descriptors across refreshes.
+    """
+    global _yf_executor
+    with _YF_EXECUTOR_LOCK:
+        if _yf_executor is None:
+            _yf_executor = ThreadPoolExecutor(
+                max_workers=_YF_MAX_WORKERS,
+                thread_name_prefix="mag7-yf",
+            )
+        return _yf_executor
+
+
+def shutdown_yf_executor(wait: bool = False) -> None:
+    """Shut down the shared yfinance ThreadPoolExecutor if active."""
+    global _yf_executor
+    with _YF_EXECUTOR_LOCK:
+        pool = _yf_executor
+        _yf_executor = None
+    if pool is not None:
+        pool.shutdown(wait=wait)
+
+
+atexit.register(shutdown_yf_executor)
 
 
 class Mag7Source(BaseSource):
@@ -93,11 +129,11 @@ class Mag7Source(BaseSource):
     def _fetch_fundamentals(self, symbols: list[str]) -> dict:
         """Fetch fundamental data via yfinance, parallelised to keep refreshes tolerable."""
         results = {}
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            futures = {pool.submit(self._fetch_one_fundamental, sym): sym for sym in symbols}
-            for future in as_completed(futures):
-                sym, data = future.result()
-                results[sym] = data
+        pool = _get_yf_executor()
+        futures = {pool.submit(self._fetch_one_fundamental, sym): sym for sym in symbols}
+        for future in as_completed(futures):
+            sym, data = future.result()
+            results[sym] = data
         return results
 
     def _fetch_one_fundamental(self, sym: str) -> tuple[str, dict]:
@@ -289,11 +325,11 @@ class Mag7Source(BaseSource):
 
     def _fetch_holding_pes(self, symbols: list[str]) -> dict:
         results = {}
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            futures = {pool.submit(self._fetch_holding_pe, sym): sym for sym in symbols}
-            for future in as_completed(futures):
-                sym, data = future.result()
-                results[sym] = data
+        pool = _get_yf_executor()
+        futures = {pool.submit(self._fetch_holding_pe, sym): sym for sym in symbols}
+        for future in as_completed(futures):
+            sym, data = future.result()
+            results[sym] = data
         return results
 
     def _fetch_holding_pe(self, sym: str) -> tuple[str, dict]:
